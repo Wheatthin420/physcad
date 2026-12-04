@@ -3,3 +3,6 @@ target/
 # their sha256 are recorded in docs/MILESTONES.md as determinism evidence, the
 # bytes themselves are not source.
 artifacts/
+
+/spike-artifacts/
+/.spike/

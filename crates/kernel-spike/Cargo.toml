@@ -1,0 +1,26 @@
+[package]
+name = "kernel-spike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# M8 kernel spike (throwaway). Isolated crate: nothing in M1-M7 depends on
+# it; it depends on physcad only for the mesh oracle (tess + closed_manifold_check
+# + manifold3d volume gates). See docs/KERNEL.md in this worktree.
+
+[dependencies]
+physcad = { path = "../physcad" }
+manifold3d = "0.4.2"
+glam.workspace = true
+truck-geometry = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-modeling = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-shapeops = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-derivers = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-meshalgo = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-polymesh = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-stepio = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+truck-topology = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
+
+[lints.rust]
+unsafe_code = "allow"  # spike only; OCCT-FFI probes need unsafe

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/physcad", "crates/physcad-view"]
+members = ["crates/physcad", "crates/physcad-view", "crates/kernel-spike"]
 
 [workspace.package]
 version = "0.1.0"
