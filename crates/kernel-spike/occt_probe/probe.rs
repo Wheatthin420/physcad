@@ -30,6 +30,17 @@ extern "C" {
         tris: *mut i32,
         max_tris: i32,
     ) -> i32;
+    fn occt_cyl_at(cx: f64, cy: f64, z0: f64, r: f64, h: f64) -> *mut std::ffi::c_void;
+    fn occt_fillet_top_rim(s: *mut std::ffi::c_void, r: f64) -> *mut std::ffi::c_void;
+    fn occt_chamfer_top_rim(s: *mut std::ffi::c_void, d: f64) -> *mut std::ffi::c_void;
+    fn occt_last_error() -> *const c_char;
+}
+
+fn last_err() -> String {
+    unsafe {
+        let p = occt_last_error();
+        if p.is_null() { String::from("") } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    }
 }
 
 fn dev(a: f64, exact: f64) -> f64 {
@@ -85,6 +96,20 @@ fn analyse(verts: &[f64], tris: &[i32]) -> (f64, bool, usize, usize, usize) {
     (vol, closed, wv.len(), nedges, wt.len() / 3)
 }
 
+/// indexed occt_mesh output -> triangle soup (analyse + write_obj convention).
+fn to_soup(verts: &[f64], tris: &[i32], ntri: usize) -> (Vec<f64>, Vec<i32>) {
+    let mut soup = Vec::with_capacity(ntri * 9);
+    let mut seq = Vec::with_capacity(ntri * 3);
+    for t in 0..ntri {
+        for k in 0..3 {
+            let vi = tris[3 * t + k] as usize;
+            soup.extend_from_slice(&verts[3 * vi..3 * vi + 3]);
+            seq.push((3 * t + k) as i32);
+        }
+    }
+    (soup, seq)
+}
+
 fn mesh_and_report(tag: &str, shape: *mut std::ffi::c_void, defl: f64) -> (f64, bool) {
     let mut verts = vec![0f64; 3_000_000];
     let mut tris = vec![0i32; 3_000_000];
@@ -99,11 +124,12 @@ fn mesh_and_report(tag: &str, shape: *mut std::ffi::c_void, defl: f64) -> (f64, 
         )
     };
     if nt < 0 {
-        println!("{tag}: MESH FAIL rc={nt}");
+        println!("{tag}: MESH FAIL rc={nt} err={}", last_err());
         return (f64::NAN, false);
     }
-    let (v, closed, nv, ne, ntri) = analyse(&verts, &tris);
-    println!("{tag}: meshV={v:.3} closed={closed} V={nv} E={ne} F={ntri}");
+    let (soup, seq) = to_soup(&verts, &tris, nt as usize);
+    let (v, closed, nv, ne, ntri) = analyse(&soup, &seq);
+    println!("{tag}: meshV={v:.3} closed={closed} V={nv} E={ne} F={ntri} (mesh rc={nt})");
     (v, closed)
 }
 
@@ -140,10 +166,11 @@ fn mesh_to_obj(tag: &str, shape: *mut std::ffi::c_void, defl: f64, path: &str) {
         )
     };
     if nt >= 0 {
-        let f = write_obj(path, &verts, &tris);
+        let (soup, _seq) = to_soup(&verts, &tris, nt as usize);
+        let f = write_obj(path, &soup, &_seq);
         println!("{tag}: OBJ {path} faces={f}");
     } else {
-        println!("{tag}: OBJ FAIL rc={nt}");
+        println!("{tag}: OBJ FAIL rc={nt} err={}", last_err());
     }
 }
 
@@ -156,7 +183,7 @@ fn main() {
         let b = occt_box(80.0, 60.0, 12.0);
         let f = occt_fillet_all(b, 5.0);
         if f.is_null() {
-            println!("O1-fillet-all-box: FAIL (fillet not done)");
+            println!("O1-fillet-all-box: FAIL: {}", last_err());
         } else {
             let a = 70.0; let d = 50.0; let c = 2.0; let r = 5.0;
             let exact = a * d * c
@@ -174,7 +201,7 @@ fn main() {
             let ok = occt_step_write(f, CString::new(p.as_str()).unwrap().as_ptr());
             let back = occt_step_read(CString::new(p.as_str()).unwrap().as_ptr());
             if back.is_null() {
-                println!("O8-step-occt-rt: write={ok} READ FAIL");
+                println!("O8-step-occt-rt: write={ok} READ FAIL: {}", last_err());
             } else {
                 let v2 = occt_volume(back);
                 println!("O8-step-occt-rt: V={v2:.4} dev_vs_pre={:.5}%", dev(v2, v));
@@ -188,7 +215,7 @@ fn main() {
         let b = occt_box(80.0, 60.0, 12.0);
         let f = occt_fillet_vertical(b, 5.0);
         if f.is_null() {
-            println!("O2-fillet-vert: FAIL");
+            println!("O2-fillet-vert: FAIL: {}", last_err());
         } else {
             let exact = (80.0 * 60.0 - 4.0 * 25.0 + std::f64::consts::PI * 25.0) * 12.0;
             let v = occt_volume(f);
@@ -197,12 +224,41 @@ fn main() {
         }
     }
 
+    // O1b: THE DECIDING OP for the K-rows — fillet the CLOSED mixed-direction
+    // rim chain (4 edges of the top plane). truck's own docs say this is out of
+    // scope for it; here it is pass/fail + validity + closed mesh. No exact
+    // value claimed at this stage (M9 will gate one if this survives).
+    unsafe {
+        let b = occt_box(80.0, 60.0, 12.0);
+        let f = occt_fillet_top_rim(b, 5.0);
+        if f.is_null() {
+            println!("O1b-fillet-rim-chain: FAIL: {}", last_err());
+        } else {
+            let v = occt_volume(f);
+            println!("O1b-fillet-rim-chain: V={v:.4} valid={} (chain fillet WORKED)", occt_is_valid(f));
+            mesh_and_report("O1b", f, 0.01);
+        }
+    }
+
+    // O3b: same rim as CHAMFER chain.
+    unsafe {
+        let b = occt_box(80.0, 60.0, 12.0);
+        let c = occt_chamfer_top_rim(b, 4.0);
+        if c.is_null() {
+            println!("O3b-chamfer-rim-chain: FAIL: {}", last_err());
+        } else {
+            let v = occt_volume(c);
+            println!("O3b-chamfer-rim-chain: V={v:.4} valid={} (rim chamfer WORKED)", occt_is_valid(c));
+            mesh_and_report("O3b", c, 0.01);
+        }
+    }
+
     // O3: two-distance chamfer on one edge — exact = WDH - L*d1*d2/2
     unsafe {
         let b = occt_box(80.0, 60.0, 12.0);
         let c = occt_chamfer_bottom_x(b, 80.0, 6.0, 8.0);
         if c.is_null() {
-            println!("O3-chamfer-2dist: FAIL");
+            println!("O3-chamfer-2dist: FAIL: {}", last_err());
         } else {
             let exact = 80.0 * 60.0 * 12.0 - 80.0 * 6.0 * 8.0 / 2.0;
             let v = occt_volume(c);
@@ -227,6 +283,15 @@ fn main() {
 
     // O5: loft 30x30 -> 40x40 over h=20. ruled: prismatoid exact; smooth: report only.
     unsafe {
+        // sanity first: identical squares MUST give the exact prism.
+        let same = occt_loft_rect(15.0, 0.0, 15.0, 20.0, 1);
+        if same.is_null() {
+            println!("O5-loft-sanity: FAIL (identical-square ruled loft not done)");
+        } else {
+            let v = occt_volume(same);
+            println!("O5-loft-sanity: V={v:.4} exact=18000.0000 dev={:.4}%", dev(v, 18000.0));
+            mesh_and_report("O5san", same, 0.01);
+        }
         let exact = 20.0 / 6.0 * (900.0 + 1600.0 + 4.0 * 1225.0);
         let lr = occt_loft_rect(15.0, 0.0, 20.0, 20.0, 1);
         if lr.is_null() {
@@ -241,8 +306,15 @@ fn main() {
             println!("O5-loft-smooth: FAIL");
         } else {
             let v = occt_volume(ls);
+            // GProp mass vs a SECOND analytic: ThruSections smooth on these
+            // squares is expected BETWEEN ruled and the mid-area prism
+            // (25x25 cross: exact prism would be 20*625=12500 lower, ruled
+            // 24666 upper). Report bounds membership, no claim.
+            let lo = 20.0 * 625.0;
+            println!("O5-loft-smooth: V={v:.4} in_prism_ruled_band={} (lo={lo:.1} ruled={:.1})",
+                v > lo && v < exact, exact);
             let (mv, closed) = mesh_and_report("O5s", ls, 0.01);
-            println!("O5-loft-smooth: V={v:.4} meshV={mv:.4} selfdev={:.4}%", dev(v, mv));
+            println!("O5-loft-smooth: meshV={mv:.4} selfdev={:.4}%", dev(v, mv));
             let _ = closed;
         }
     }

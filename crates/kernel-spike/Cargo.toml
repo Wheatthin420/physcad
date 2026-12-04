@@ -22,5 +22,9 @@ truck-polymesh = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28
 truck-stepio = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
 truck-topology = { git = "https://github.com/ricosjp/truck", rev = "94a20886be28286c4567a59d6c482d8bdfee8837" }
 
+[build-dependencies]
+cc = "1"
+
 [lints.rust]
 unsafe_code = "allow"  # spike only; OCCT-FFI probes need unsafe
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(occt)'] }

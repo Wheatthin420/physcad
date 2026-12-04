@@ -6,3 +6,8 @@ artifacts/
 
 /spike-artifacts/
 /.spike/
+
+# M8/M9 OCCT probe build artifacts (run.sh regenerates them in-tree)
+crates/kernel-spike/occt_probe/probe
+crates/kernel-spike/occt_probe/libocctshim.so
+/crates/spike-artifacts/

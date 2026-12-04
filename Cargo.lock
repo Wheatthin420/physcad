@@ -1333,6 +1333,7 @@ dependencies = [
 name = "kernel-spike"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "glam",
  "manifold3d",
  "physcad",
