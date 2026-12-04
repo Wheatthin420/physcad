@@ -53,7 +53,27 @@ volumes.
 STEP import (t05) — a future STEP rung can tessellate truck-imported shells
 directly and feed welded meshes into manifold, no truck booleans anywhere.
 
-## Next rung (open, needs an operator ruling)
+## OPERATOR RULING — 2026-12-03 (M9 route: OCCT-FFI, C++ shim accepted)
+Verbatim: *"Let's go with the route thats been kept more upto date."* Meaning: the B-rep path
+follows the actively maintained dependency stack, not the pure-Rust one that stopped shipping.
+
+- **Kernel route = OCCT via `occt-sys`** (crates.io: 7.8.1, updated 2026-08-22, ~206k downloads)
+  vs truck's crates.io stack last touched 2024-09-20. The maintenance state is the deciding
+  factor, per the ruling.
+- **The thin C++ linkage shim is accepted.** The earlier bar was *"use whatever you need but
+  needs to be in rust"* — that rules the product codebase (Rust, no sidecar service in another
+  language), not the binding layer. `shim.cpp` is sanctioned as exactly that: a shim to reach a
+  C++ API, with all model logic in Rust.
+- **manifold3d stays the CSG kernel and the verification oracle** — the spike confirmed it
+  (never failed a welded mesh), and OCCT is being adopted for the surfaces/fillets that manifold
+  cannot express, not to replace the CSG core.
+- **truck is not thrown away:** it keeps the STEP-import and loft rungs, measured at dev 0.0000%,
+  with **no truck booleans anywhere**.
+- Build must stay root-free on this host: `apt-get download libocct-*` + extraction sysroot
+  (`~/pitbull-rs/scripts/lab/local_build_deps.sh`). Record build time, artifact size, and what a
+  from-source user needs — that cost is now accepted, not avoided.
+
+## Next rung (was open pending the ruling above; see it first)
 OCCT fallback: `crates/kernel-spike/occt_probe/` (probe.rs 301 lines +
 shim.cpp 203 lines, written 2026-12-03, NEVER compiled). Obtainable without
 root here: `libocct-*` 7.6t64 debs resolve via `apt-get download`, extraction
