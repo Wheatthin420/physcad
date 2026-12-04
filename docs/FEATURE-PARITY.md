@@ -1,0 +1,353 @@
+# FEATURE-PARITY.md — the parity ledger, counted not felt
+
+**Target spec:** PhysCAD (`https://physcad.io/features/list`), fetched 2026-12-03,
+source HTML `sha256 2b522ee496148bf93f421906ee808c7512ceca56d5d347791218702df849223f` (kept out-of-repo at `~/hotline-harness/physcad-spec/list.html`).
+
+**Law (docs/SURVEY.md row 1):** PhysCAD is *"spec to build to, not code to reuse"*.
+This ledger records only their **function names** — their prose, wording and UI layout
+are not copied into this repo. Feature behaviour is not protectable; their text and look are.
+
+## Score: 222 target functions — ours **DONE 8, PARTIAL 24, MISSING 190**
+
+33 rows are gated on a curved-surface (B-rep) kernel, flagged **K**.
+
+| Section | target | done | partial | missing |
+|---|---|---|---|---|
+| Modeling | 36 | 1 | 6 | 29 |
+| Sketch | 18 | 1 | 3 | 14 |
+| 3D Sketch (Labs) | 5 | 0 | 0 | 5 |
+| Assemblies and joints | 16 | 0 | 0 | 16 |
+| Sheet metal | 9 | 0 | 0 | 9 |
+| Drawings | 11 | 0 | 1 | 10 |
+| CAM | 74 | 3 | 6 | 65 |
+| Import and export | 10 | 0 | 3 | 7 |
+| Rendering and studio | 9 | 1 | 0 | 8 |
+| Parameters | 5 | 1 | 1 | 3 |
+| Plugins | 4 | 0 | 0 | 4 |
+| AI and MCP | 5 | 0 | 0 | 5 |
+| Workspace | 15 | 0 | 3 | 12 |
+| Platforms | 5 | 1 | 1 | 3 |
+
+## What the numbers actually say
+
+- **The 190 is inflated by CAM distribution, not engineering.** 74 of 222 rows are CAM,
+  and ~40 of those are one row per machine post (Haas, Fanuc, ShopBot, …). Our one
+  GRBL-dialect post + grammar gate scores 1 row against 40. Closing CAM rows is mostly
+  post-file authoring, which is cheap; it is not where the product is thin.
+- **The kernel fork buys exactly 33 rows** (fillet, chamfer, shell, loft, sweep, coil,
+  thread, hole wizard, sheet metal, surfaces, mesh→solid, draft, delete-face). Until the
+  Truck-vs-OCCT decision is taken, those 33 are unwritable, and so is every part that
+  needs an edge break. This is the decision gate SURVEY.md called "M5+".
+- **The rows that make a machined part possible today need no kernel at all:** assemblies
+  and joints (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings
+  (11), sketch depth (14: parallel/perpendicular/equal/concentric/on-curve/symmetric
+  constraints, shapes, trim/extend/offset), timeline UX (suppress, reorder, Push/Pull),
+  pattern + mirror + construction geometry. That is ~55 rows of real capability that
+  sit in front of the hard 33.
+
+## Ladder read
+
+| rung | delivers | rows closed | needs |
+|---|---|---|---|
+| M8 | timeline UX: suppress / reorder / edit-suppressed + direct Push/Pull | ~3 | none |
+| M9 | sketch depth: 4 missing entity kinds + 7 constraints + trim/extend/offset/fillet-on-sketch | ~12 | none |
+| M10 | pattern (rect/circular/path) + mirror + construction planes | ~5 | none |
+| M11 | assemblies + joints + BOM (solver reuse, CSG interference) | ~16 | none |
+| M12 | MCP/headless face: every engine verb reachable from an agent (PhysCAD's own AI section is 5 rows) | ~6 | none |
+| M13 | kernel decision spike (Truck Apache-2.0 vs OCCT LGPL-2.1+exception), throwaway | unlocks 33 | decision |
+| M14 | drawings | ~11 | after M11 |
+| M15 | mesh→solid (the AI-generation bridge: generated/photogrammetry mesh becomes a real body) | ~2 | M13 for fillets |
+
+## Row ledger
+
+### Modeling (36)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Timeline and direct editing | PARTIAL |  | timeline.rs FeatureId + insert_at/rename; NO suppress, reorder, group or direct Push/Pull |
+| Stable references | PARTIAL |  | naming.rs analytic FaceRecords + NAME@K pins; mesh-continuity heuristic, FM-1..FM-7 documented in NAMING.md |
+| Extrude | PARTIAL |  | sweep.rs distance-only; no symmetric / two-side / up-to-face / taper / start offset |
+| Revolve | PARTIAL |  | sweep.rs full + angle about an axis; no two-sided |
+| Sweep | MISSING | K | - |
+| Loft | MISSING | K | - |
+| Coil | MISSING | K | - |
+| 3D Spline | MISSING | K | - |
+| Wrapped sketch | MISSING | K | - |
+| Fillet | MISSING | K | - |
+| Chamfer | MISSING | K | - |
+| Shell | MISSING | K | - |
+| Expand | MISSING | K | - |
+| Thicken | MISSING | K | - |
+| Draft | MISSING | K | - |
+| Delete Face | MISSING | K | - |
+| Move Face (Labs) | MISSING | K | - |
+| Hole | MISSING | K | - |
+| Thread | MISSING | K | - |
+| Combine | DONE |  | csg.rs Union/Cut/Intersect gated to 1e-6 mm^3 vs analytic volumes (m3_gates) |
+| Split Body | MISSING | K | - |
+| Mirror | MISSING |  | - |
+| Pattern | MISSING |  | - |
+| Scale Bodies | MISSING |  | - |
+| Primitives | PARTIAL |  | Box, Cylinder, Sphere, Torus in the grammar; no Cone, Pyramid, Prism, Polyhedron |
+| Decal | MISSING | K | - |
+| Construction planes and axes | PARTIAL |  | planes as GeoNode operands; no offset/angle/tangent/midplane construction grammar |
+| Intersect curve | MISSING | K | - |
+| Surfaces from curves | MISSING | K | - |
+| Patch | MISSING | K | - |
+| Extend and offset | MISSING | K | - |
+| Surfaces to solids | MISSING | K | - |
+| Materials | MISSING |  | - |
+| Material Editor | MISSING |  | - |
+| Looks and finishes | MISSING |  | - |
+| Part properties | MISSING |  | - |
+
+### Sketch (18)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Lines and arcs | PARTIAL |  | Entity{Point,Line,Circle,Arc}; no midpoint-line / tangent-arc variants |
+| Shapes | MISSING |  | - |
+| Splines and conics | MISSING |  | - |
+| Point | DONE |  | Entity::Point first-class |
+| Text | MISSING |  | - |
+| Image | MISSING |  | - |
+| Editing | MISSING |  | - |
+| Mirror and patterns | MISSING |  | - |
+| Project | MISSING |  | - |
+| Project Silhouette | MISSING |  | - |
+| Slice | MISSING |  | - |
+| Dimensions | PARTIAL |  | Distance/Angle/Radius constraints ARE the driving dims; no driven (reference) dims, no formulas in a dimension |
+| Constraints | PARTIAL |  | ours 10: Coincident, Distance, Angle, Horizontal, Vertical, Radius, TangentLineCircle, TangentLineArc, TangentCircles, Fix (own LM solver, dual-number exact Jacobians); target 14: missing parallel, perpendicular, equal, concentric, on-curve, symmetric, equal-spacing |
+| Construction and centerlines | MISSING |  | - |
+| Grid Snap | MISSING |  | - |
+| Sketch on any face | MISSING |  | - |
+| Clean Up Vectors | MISSING |  | - |
+| Import and export | MISSING |  | - |
+
+### 3D Sketch (Labs) (5)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| 3D Sketch (Labs) | MISSING |  | - |
+| Planes as you go (Labs) | MISSING |  | - |
+| Every sketch tool (Labs) | MISSING |  | - |
+| Corners between planes (Labs) | MISSING |  | - |
+| Use it for solids (Labs) | MISSING |  | - |
+
+### Assemblies and joints (16)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Components | MISSING |  | - |
+| Joints | MISSING |  | - |
+| Parallel and Tangent joints (Labs) | MISSING |  | - |
+| Parent joints | MISSING |  | - |
+| Constrain | MISSING |  | - |
+| Rigid Group | MISSING |  | - |
+| Motion links | MISSING |  | - |
+| Limits and collisions | MISSING |  | - |
+| Drive and animate | MISSING |  | - |
+| Move and Align | MISSING |  | - |
+| Linked parts | MISSING |  | - |
+| Linked copies | MISSING |  | - |
+| McMaster-Carr | MISSING |  | - |
+| Bill of Materials | MISSING |  | - |
+| Gears and pulleys | MISSING |  | - |
+| Gridfinity | MISSING |  | - |
+
+### Sheet metal (9)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Sheet Metal | MISSING | K | - |
+| Flange | MISSING | K | - |
+| Contour Flange | MISSING | K | - |
+| Corners and reliefs | MISSING |  | - |
+| Fold location | MISSING | K | - |
+| Unfold and Refold | MISSING | K | - |
+| Flat pattern | MISSING | K | - |
+| Sheet metal rules | MISSING |  | - |
+| Convert to Sheet Metal (Labs) | MISSING | K | - |
+
+### Drawings (11)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| One-click sheets | MISSING |  | - |
+| Views | MISSING |  | - |
+| Automatic dimensions | MISSING |  | - |
+| Dimensions | PARTIAL |  | Distance/Angle/Radius constraints ARE the driving dims; no driven (reference) dims, no formulas in a dimension |
+| Callouts | MISSING |  | - |
+| Annotations | MISSING |  | - |
+| Parts list | MISSING |  | - |
+| Title block | MISSING |  | - |
+| Drafting on the sheet | MISSING | K | - |
+| Quality and line weights | MISSING |  | - |
+| Output | MISSING |  | - |
+
+### CAM (74)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Setups | PARTIAL |  | cam/plan.rs single WCS; no multi-setup chaining |
+| Stock | PARTIAL |  | box stock from the CSG model; no round bar / leftover-stock |
+| Work offsets | MISSING |  | - |
+| Several parts | MISSING |  | - |
+| Workholding | MISSING |  | - |
+| CAM from Sketch | MISSING |  | - |
+| Use flat pattern | MISSING |  | - |
+| 4th axis (Labs) | MISSING |  | - |
+| Face | MISSING |  | - |
+| 2D Contour | MISSING |  | - |
+| 2D Pocket | DONE |  | adaptive pocket planner + examples/pocket-plate.pcm |
+| Adaptive Clearing | PARTIAL |  | adaptive pocket with ring offsets; not constant-engagement roughing |
+| Adaptive Flow (Labs) | MISSING |  | - |
+| 2D Chamfer | MISSING | K | - |
+| 3D Deburr | MISSING |  | - |
+| Path | MISSING |  | - |
+| V-Carve | MISSING |  | - |
+| Slot Cut | MISSING |  | - |
+| Drill | MISSING |  | - |
+| Bore | MISSING |  | - |
+| Thread | MISSING | K | - |
+| Back side | MISSING |  | - |
+| Probe Stock | MISSING |  | - |
+| 3D Adaptive | MISSING |  | - |
+| 3D finishing | MISSING |  | - |
+| Rest machining | MISSING |  | - |
+| Limits | MISSING |  | - |
+| Tool library | PARTIAL |  | cam/feeds.rs computed feeds/speeds (Harvey Tool chart cited); no library file/format |
+| Import and export | MISSING |  | - |
+| Speeds and feeds | MISSING |  | - |
+| Machine limits | MISSING |  | - |
+| Cycle time | MISSING |  | - |
+| Cut in order | MISSING |  | - |
+| Stock simulation | DONE |  | cam/sim.rs simulates the POSTED path against the CSG stock |
+| Checks | PARTIAL |  | gouge 0.40% < 0.5% + coverage self-cert 0.048 mm < 0.1 mm vs CSG boolean; no holder/vise/rapid/flute checks |
+| Colors | MISSING |  | - |
+| Plasma and laser | MISSING |  | - |
+| Post options | PARTIAL |  | GRBL-dialect subset documented in CAM.md; no user-editable posts |
+| Your own posts | MISSING |  | - |
+| G-code checks | DONE |  | our grammar gate + independent third-party `gcode` crate parse cross-check (m7_gates) |
+| PathPilot / LinuxCNC | MISSING |  | - |
+| Mach3 | MISSING |  | - |
+| Mach4 | MISSING |  | - |
+| UCCNC | MISSING |  | - |
+| MASSO and MASSO G3 | MISSING |  | - |
+| Centroid (CNC12) | MISSING |  | - |
+| EdingCNC | MISSING |  | - |
+| Brother | MISSING |  | - |
+| Haas (NGC) | MISSING |  | - |
+| Fanuc | MISSING |  | - |
+| Fadal (88HS, Format 2) | MISSING |  | - |
+| Deckel Dialog 4 | MISSING |  | - |
+| ACU-RITE MillPWR G2 | MISSING |  | - |
+| Röders | MISSING |  | - |
+| Makera | MISSING |  | - |
+| NestWorks | MISSING |  | - |
+| MillenniumOS | MISSING |  | - |
+| GRBL | MISSING |  | - |
+| GRBL (basic words only) | MISSING |  | - |
+| grblHAL | MISSING |  | - |
+| WinCNC | MISSING |  | - |
+| WinPC-NC | MISSING |  | - |
+| ShopBot | MISSING |  | - |
+| RichAuto DSP | MISSING |  | - |
+| NcStudio | MISSING |  | - |
+| NCCAD | MISSING |  | - |
+| Plasma and laser CAM | MISSING |  | - |
+| Langmuir FireControl | MISSING |  | - |
+| Plasma (LinuxCNC / Mach) | MISSING |  | - |
+| MASSO plasma | MISSING |  | - |
+| ShopSabre plasma (WinCNC) | MISSING |  | - |
+| ArcDroid | MISSING |  | - |
+| Toploong / FangLing | MISSING |  | - |
+| GRBL laser | MISSING |  | - |
+
+### Import and export (10)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Open and import | PARTIAL |  | .pcm text model + STL; no STEP/BREP/OBJ/3MF/glTF/Blender |
+| Meshes to solids | MISSING | K | - |
+| Drawings into sketches | MISSING |  | - |
+| Fusion files (Labs) | MISSING |  | - |
+| Fusion add-in | MISSING |  | - |
+| Export 3D | PARTIAL |  | STL (round-trip gated); no STEP/3MF/OBJ/FBX/GLB/Collada |
+| Export 2D | MISSING |  | - |
+| Send to Slicer | MISSING |  | - |
+| Pictures and video | MISSING |  | - |
+| Other files | PARTIAL |  | G-code out; no BOM/parameter/tool-library/settings files |
+
+### Rendering and studio (9)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Material and studio views | MISSING |  | - |
+| Glass and clear plastics | MISSING |  | - |
+| HDR lighting | MISSING |  | - |
+| Render | MISSING |  | - |
+| Denoise | MISSING |  | - |
+| Screenshot | DONE |  | headless wgpu capture in the view tests (llvmpipe Vulkan), pixel-probed, sha256 in the commit body |
+| Animation | MISSING |  | - |
+| Build animation | MISSING |  | - |
+| Video export | MISSING |  | - |
+
+### Parameters (5)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| User parameters | DONE |  | expr.rs named params with f64 expressions (`param x = ...`) in .pcm |
+| Formulas | PARTIAL |  | arithmetic + param references; no if()/comparisons/booleans, no units |
+| Model parameters | MISSING |  | - |
+| Organize | MISSING |  | - |
+| See values | MISSING |  | - |
+
+### Plugins (4)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Built-in plugins | MISSING |  | - |
+| Third-party plugins (Labs) | MISSING |  | - |
+| What plugins can do (Labs) | MISSING |  | - |
+| Developer mode (Labs) | MISSING |  | - |
+
+### AI and MCP (5)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Built-in MCP server | MISSING |  | - |
+| What an AI can do | MISSING |  | - |
+| Ask AI box | MISSING |  | - |
+| Headless | MISSING |  | - |
+| Rules | MISSING |  | - |
+
+### Workspace (15)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Layout | PARTIAL |  | physcad-view egui panels; no per-tab state or panel sizing |
+| Your toolbars | MISSING |  | - |
+| Command palette | MISSING |  | - |
+| Shortcuts | MISSING |  | - |
+| Navigation | MISSING |  | - |
+| 3D mice | MISSING |  | - |
+| Selecting | MISSING |  | - |
+| Inspect | PARTIAL |  | mass / volume / center-of-mass readout + Solid.faces; no measure tool, section analysis |
+| Views | MISSING |  | - |
+| Units and values | PARTIAL |  | mm fixed; expressions in params, not in every field |
+| Files | MISSING |  | - |
+| Languages | MISSING |  | - |
+| Help | MISSING |  | - |
+| Updates | MISSING |  | - |
+| Settings | MISSING |  | - |
+
+### Platforms (5)
+
+| target function | ours | K | our state / evidence |
+|---|---|---|---|
+| Windows | MISSING |  | - |
+| macOS | MISSING |  | - |
+| Linux | PARTIAL |  | builds and renders on this box; no AppImage/.deb packaging |
+| Works offline | DONE |  | local-first by design; no account and no activation needed (FOSS) |
+| Labs | MISSING |  | - |
