@@ -1,79 +1,67 @@
-# KERNEL — B-rep kernel question (PAUSED 2026-12-03, mid-spike)
+# KERNEL — M8 B-rep kernel spike: DECISION RECORD (branch m8-kernel-truck)
 
-**This is NOT a decision record.** The ladder (docs/FEATURE-PARITY.md, 33 rows flagged K) is
-gated on a curved-surface/B-rep kernel. A spike car ran ~50 min on this branch and was
-interrupted by the operator to refocus on another project. What follows is the salvage:
-what exists, what was measured by hand afterwards, and where to pick up. **No operation-level
-measurement was produced yet — do not quote any fillet/chamfer/loft number from this branch.**
+Spike resumed and completed 2026-12-03 night (second car on this branch, after
+the 2026-12-03-afternoon pause whose salvage this file carried). Every number
+below is printed by `cargo test -p kernel-spike` — **10/10 green**, bounds
+stated in the rung comments before measuring. Oracle = manifold-csg 0.4.2
+(Apache-2.0) plus our `Mesh64::closed_manifold_check`. Candidate = truck pinned
+**by git rev** `94a20886be28286c4567a59d6c482d8bdfee8837` (crates.io releases
+last touched 2024-09-20; we are ahead of them).
 
-## What is on this branch
+## Measured matrix
 
-- `crates/kernel-spike/` — isolated spike crate. Nothing in M1–M7 is touched; `main` stays at
-  `a6a83c7` (the 222-row parity ledger).
-- `crates/kernel-spike/Cargo.toml` — truck pinned **by git rev**, not by release:
-  `git = https://github.com/ricosjp/truck, rev = 94a20886be28286c4567a59d6c482d8bdfee8837`,
-  crates: `truck-geometry, -modeling, -shapeops, -derivers, -meshalgo, -polymesh, -stepio, -topology`.
-- `crates/kernel-spike/occt_probe/` — the OCCT fallback probe, **written but never compiled**:
-  `probe.rs` (301 lines) + `shim.cpp` (203 lines). Note for the operator: an OCCT path needs a
-  thin **C++ shim** to reach the C++ API. The codebase stays Rust, but "Rust" here would mean
-  "Rust + a small C++ linkage shim" — worth an explicit ruling before that rung is scheduled.
-- `.spike/truck-src/` and `.spike/occt-sysroot/` (111 MB; OCCT 7.6.3 debs for foundation,
-  modeling-data, modeling-algorithms, data-exchange, ocaf, data-exchange-dev, freetype,
-  freeimage) are **gitignored** (`/.spike/`), so they are not on this branch — a resume
-  re-downloads them (`apt-get download`, no root).
+| rung | face | result |
+|---|---|---|
+| t02 | punch cut (cyl x plane), 80 mm plate, bool tol 0.05 | boolean Some; **triangulation of the result panics inside truck** (`truck-geometry/src/decorators/intersection_curve.rs:220` unwrap on a rayon worker) |
+| t03 | boss union (cyl x plane), 80 mm plate, bool tol 0.01 | boolean Some; result mesh **open/cracked** at fine mesh tol |
+| t06 | rotated polygon-prism cut (our pocket family), 80 mm plate | boolean None at tol <= 0.01; Some at >= 0.1; result **cracked at every tol**: 32 open edges, max span 22.5 mm (d03) |
+| t07 | punch cut at 5 %-relative tol (4.0 on 80 mm) | **crash** during triangulation |
+| t08 | same cut at 1:100 scale (bool 5e-4, mesh 1e-4) | **crash** inside the boolean — scale-normalisation does NOT rescue it |
+| d02a | truck's canonical example face (unit cube + r=0.25 punch, bool 0.05, mesh 0.01) | CLEAN: V=0.80862 vs analytic 0.80365 (dev 0.62 %, polygonisation) |
+| t04 | ruled loft (try_wire_homotopy, square -> square) | **watertight, dev 0.0000 %** vs prismatoid exact |
+| t05 | STEP round-trip (truck_stepio out -> in, box) | **watertight, dev 0.0000 %** |
 
-## Facts measured on 2026-12-03 (by hand, on this branch — reproducible)
+## Ingest laws found (durable; cost the entire first run)
+1. Truck tessellates per-face vertex copies (24 positions on a box) and
+   `from_mesh_f64` does NOT weld — the oracle must bit-weld or it reports
+   `NotManifold`. (diag_mesh d01: raw Err -> welded Ok, exact 57600.0.) This
+   was the sole cause of the "0 passed / 4 failed" state in the afternoon
+   salvage note: our harness, not the kernel.
+2. Truck wires need SHARED `Vertex` instances — fresh `vertex(p)` calls at
+   equal points are topologically OPEN and `try_attach_plane` fails.
+3. Closed-solid orientation: bottom cap `.inverse()`, top cap plain.
+4. Boolean tol = intersection-curve accuracy AND feature-detection scale;
+   upstream scope (lib.rs): transversal only, tangent unsupported; fillet:
+   **single edge only, "Continuous edges are currently unsupported."**
+5. Boolean-result mesh tol must be fine relative to bool tol; at mm scale this
+   still yields open seams (t03) or in-kernel crashes (t02/t07) — see matrix.
 
-1. **Upstream caps the fillet scope.** `truck-shapeops/src/lib.rs:13-14` (rev 94a20886):
-   > Fillets can be applied to a single edge whose end vertices are each adjacent to exactly
-   > three faces. Continuous edges are currently unsupported.
+## DECISION
+**truck is REJECTED as the physcad CSG kernel.** Its boolean pipeline crashes
+or produces open tessellations on mm-scale part geometry (pocket cuts, boss
+unions, polygon prisms) at every tolerance tried, at both scales; only its own
+unit-scale example face is clean. Per the afternoon plan, the fillet-chain
+answer was already upstream's own admission (fact: single-edge only) — (b)
+fails on documentation, (a) now fails on measurement. The ladder's K-rows
+(curved surfaces, fillet chains, blends) are NOT servable from truck.
 
-   That is the kernel's own admission, not our opinion. Single-edge fillets on a box are
-   in scope; an edge *chain* (fillet the whole top rim of a prism) is outside it. The K-rows
-   in the ledger mostly ask for chains and blends, so this line is the single most
-   decision-relevant fact on the branch.
-2. **Upstream freshness, from the crates.io API** (needs a real `User-Agent`; the default
-   `curl` UA gets HTTP 403 — our existing SURVEY recipe silently returns nothing otherwise):
-   `truck-shapeops 0.4.0` and `truck-modeling 0.6.0`, both last updated **2024-09-20**;
-   `occt-sys 7.8.1`, last updated **2026-08-22**, ~206k downloads. The Rust-native kernel is
-   27 months stale and we are ahead of its releases by pinning a git rev; the OCCT binding is
-   current.
-3. **The OCCT fallback is obtainable without root on this host.** `apt-cache search libocct`
-   resolves `libocct-{foundation,modeling-data,modeling-algorithms,data-exchange,ocaf,draw}-dev`
-   at `7.6t64` for this Ubuntu release, so the deb-extraction sysroot pattern
-   (`~/pitbull-rs/scripts/lab/local_build_deps.sh`) applies. Unproven here — the probe was
-   scaffolded, not built.
-4. **Truck's STEP path exists in tree** as `truck-stepio` (in/ and out/ modules). Round-trip
-   fidelity was *not* tested.
+**Manifold (manifold-csg 0.4.2 / M3 kernel) is CONFIRMED, not merely
+un-replaced**: the oracle side never once failed on a welded mesh, at exact
+volumes.
 
-## Test state (the honest part)
+**Truck stays interesting for two non-boolean jobs**: exact lofts (t04) and
+STEP import (t05) — a future STEP rung can tessellate truck-imported shells
+directly and feed welded meshes into manifold, no truck booleans anywhere.
 
-`cargo test -p kernel-spike --test spike_truck` → **0 passed, 4 failed**:
-`t02_boolean_box_minus_box_cross_kernel`, `t03_boolean_box_union_box_cross_kernel`,
-`t04_loft_two_profiles_watertight_and_volume`, `t05_step_roundtrip_volume`.
+## Next rung (open, needs an operator ruling)
+OCCT fallback: `crates/kernel-spike/occt_probe/` (probe.rs 301 lines +
+shim.cpp 203 lines, written 2026-12-03, NEVER compiled). Obtainable without
+root here: `libocct-*` 7.6t64 debs resolve via `apt-get download`, extraction
+sysroot pattern = `~/pitbull-rs/scripts/lab/local_build_deps.sh` (proven for
+other stacks; unproven for OCCT). Honest cost to record when built: build time,
+artifact size, and that "the codebase stays Rust" becomes "Rust + a thin C++
+linkage shim". The K-rows' fillet chains need either this or a decision to
+approximate blends in the mesh domain.
 
-All four died in **our harness, not the kernel**, in `manifold_of()` at
-`crates/kernel-spike/tests/spike_truck.rs:56`:
-
-    oracle input mesh rejected: ManifoldStatus(NotManifold)
-
-`manifold3d::Manifold::from_mesh_f64` (called at spike_truck.rs:40 and :51 on truck's
-tessellated output) refused the mesh **before any comparison ran** — a triangle soup from a
-tessellator is most likely neither welded nor consistently oriented, which the oracle reads as
-non-manifold edges — unverified, but it is the first thing to test.
-The cross-kernel boolean/loft/STEP numbers therefore do not exist yet.
-
-## Where to pick up
-
-1. Fix the oracle's mesh ingestion (`manifold_of()`, spike_truck.rs:48-58): weld and orient
-   truck's tessellated output before handing it to `from_mesh_f64`, and assert `is_manifest()`
-   on every input mesh *before* using it as a reference. (The same fix likely rescues all four
-   tests — they share that helper.)
-2. Then the two questions that decide the ladder, in this order: (a) boolean agreement between
-   truck and manifold3d on identical inputs, (b) whether a fillet **edge-chain** works at all —
-   per fact 1 the expected answer is no, and that answer alone probably decides the kernel.
-3. Only if (b) fails: build `.spike/occt-sysroot` and try `occt-sys`. Record the honest cost —
-   build time, artifact size, what breaks for a user building from source — since "the
-   codebase stays Rust" is satisfied by FFI but the build burden is not free.
-4. Gate discipline unchanged: state the bound before measuring, keep M1–M7 tests green, and
-   this stays a spike until a rung lands with its own gate.
+Gate discipline kept: bounds before measuring, M1–M7 untouched (spike is an
+isolated crate), main stays at `a6a83c7`.
