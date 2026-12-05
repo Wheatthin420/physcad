@@ -38,6 +38,25 @@ Build + readout:
     cargo build -j 3 -p physcad --bin physcad
     ./target/debug/physcad build examples/bore-plate.pcm --stl part.stl
 
+## M8: suppression marker + canonical re-emission
+
+A geometry statement may start with `!` to define the feature **suppressed**:
+
+    plate    = box(60, 12, 40)
+    !hidden  = box(2, 2, 2)     # present in history, skipped by evaluation
+    part     = union(plate, hidden)
+
+Suppressed features keep their id, name, face keys and references — they are
+skipped by evaluation and by root selection, and a LIVE feature may not
+consume one (parse stays legal, evaluation names the problem; suppression
+through the engine API is refused while a consumer is live). Reorder and
+Push/Pull live in the engine + `physcad edit MODEL.pcm
+[--suppress NAME] [--unsuppress NAME] [--move NAME POS]
+[--pushpull FACE_KEY DELTA] [--out OUT.pcm]`; `--out` writes the canonical
+form: every id pinned (`name@K`), values inlined, `!` markers preserved.
+Sketch-bearing files are REFUSED by canonical re-emission (M8 limit) rather
+than silently losing their sketches.
+
 Determinism contract: same file + same binary => bit-identical volume,
 mesh and STL bytes (single-threaded manifold, fixed STL header, no
 timestamps). Verified in tests/m3_gates.rs and cross-process in

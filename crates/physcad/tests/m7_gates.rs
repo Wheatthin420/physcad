@@ -124,6 +124,20 @@ fn gate_pocket_c_with_island_full_pipeline() {
     let m = model();
     let solid = evaluate_with(&m.graph, &m.sketches).expect("plate builds");
     let region = pocket_region(&m);
+    // M8: the CAM program starts from RAW STOCK — the plate with the
+    // pocket boolean suppressed. (Replaying against the already-pocketed
+    // part made the ground-truth prism ∩ stock empty — the bug that made
+    // this gate forever-red.) Suppression is the honest timeline way.
+    let mut m_stock = model();
+    let ptool = m_stock.graph.find("pocket_tool").unwrap();
+    let part = m_stock.graph.find("part").unwrap();
+    m_stock.graph.set_suppressed(part, true).unwrap();
+    m_stock.graph.set_suppressed(ptool, true).unwrap();
+    let stock = evaluate_with(&m_stock.graph, &m_stock.sketches).expect("raw plate stock");
+    assert!(
+        (stock.volume_mm3 - 57600.0).abs() < 1e-6,
+        "stock = raw plate"
+    );
 
     // ---- plan: top face resolved from the M6 face table (toolpath binds faces)
     let spec = machine();
@@ -190,7 +204,7 @@ fn gate_pocket_c_with_island_full_pipeline() {
             radius: params.tool_radius,
             length: 25.0,
         },
-        &solid,
+        &stock,
         &region,
         plan.z_top,
         plan.z_floor,

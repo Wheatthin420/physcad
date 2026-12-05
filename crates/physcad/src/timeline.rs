@@ -111,11 +111,15 @@ pub enum GeoNode {
 }
 
 /// A feature: identity, user-visible name, and the typed operation.
+/// M8: `suppressed` features stay in the timeline (ids, names and
+/// references survive) but are skipped by evaluation — the "is it in the
+/// model right now?" bit of the creation history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feature {
     pub id: FeatureId,
     pub name: String,
     pub op: GeoNode,
+    pub suppressed: bool,
 }
 
 /// Ordered feature timeline with stable ids. The `features` vector order
@@ -220,6 +224,7 @@ impl Timeline {
                 id,
                 name: name.into(),
                 op,
+                suppressed: false,
             },
         );
         self.next_id = self.next_id.max(id.0 + 1);
@@ -247,6 +252,245 @@ impl Timeline {
         self.by_name.get(name).map(|&p| self.features[p].id)
     }
 
+    /// M8: positions (in current order) of live features that consume `id`.
+    fn consumers_of(&self, id: FeatureId) -> Vec<usize> {
+        (0..self.features.len())
+            .filter(|&p| {
+                let f = &self.features[p];
+                !f.suppressed && Self::operands(&f.op).contains(&id)
+            })
+            .collect()
+    }
+
+    /// M8: suppress/unsuppress a feature. Suppression is refused while
+    /// some LIVE feature consumes it (the model would evaluate a hole);
+    /// the feature's identity, name and references survive either way —
+    /// unsuppressing restores it exactly (edit-suppressed workflow).
+    pub fn set_suppressed(&mut self, id: FeatureId, on: bool) -> Result<(), String> {
+        let pos = self
+            .pos_of(id)
+            .ok_or_else(|| format!("no feature with id {id}"))?;
+        if on && let Some(cp) = self.consumers_of(id).first() {
+            return Err(format!(
+                "{} is suppressed but live feature {:?} ({}) consumes it",
+                self.features[pos].name, self.features[*cp].name, self.features[*cp].id
+            ));
+        }
+        self.features[pos].suppressed = on;
+        Ok(())
+    }
+
+    /// M8: reorder — move feature `id` to timeline position `new_pos`
+    /// (position space of the timeline WITHOUT the moved feature).
+    /// Dependency order is enforced both ways: its operands must land
+    /// before it, and every live consumer must stay after it. Ids are
+    /// untouched by construction.
+    pub fn move_to(&mut self, id: FeatureId, new_pos: usize) -> Result<usize, String> {
+        let pos = self
+            .pos_of(id)
+            .ok_or_else(|| format!("no feature with id {id}"))?;
+        let feat = self.features.remove(pos);
+        let new_pos = new_pos.min(self.features.len());
+        // operands must sit before new_pos (positions after removal)
+        for op_id in Self::operands(&feat.op) {
+            match self.by_id.get(&op_id) {
+                Some(&p) if p < new_pos => {}
+                Some(_) => {
+                    self.features.insert(pos, feat);
+                    self.reindex();
+                    return Err(format!(
+                        "cannot move to {new_pos}: operand {op_id} would land at or after it"
+                    ));
+                }
+                None => {
+                    self.features.insert(pos, feat);
+                    self.reindex();
+                    return Err(format!("operand {op_id} is not defined"));
+                }
+            }
+        }
+        // consumers must stay after: recompute their positions post-removal
+        let consumers: Vec<usize> = (0..self.features.len())
+            .filter(|&p| {
+                let f = &self.features[p];
+                !f.suppressed && Self::operands(&f.op).contains(&id)
+            })
+            .collect();
+        if let Some(&cp) = consumers.first()
+            && cp < new_pos + 1
+        {
+            self.features.insert(pos, feat);
+            self.reindex();
+            return Err(format!(
+                "cannot move to {new_pos}: live consumer {:?} ({}) would land before it",
+                self.features[cp].name, self.features[cp].id
+            ));
+        }
+        self.features.insert(new_pos, feat);
+        self.reindex();
+        Ok(new_pos)
+    }
+
+    /// M8: replace a feature's operation (the "edit" half of
+    /// edit-suppressed). Suppression state is untouched; operand rules
+    /// are the same as insert (defined + strictly earlier).
+    pub fn set_op(&mut self, id: FeatureId, op: GeoNode) -> Result<(), String> {
+        let pos = self
+            .pos_of(id)
+            .ok_or_else(|| format!("no feature with id {id}"))?;
+        for op_id in Self::operands(&op) {
+            match self.by_id.get(&op_id) {
+                Some(&p) if p < pos => {}
+                Some(_) => {
+                    return Err(format!(
+                        "new op for {} references operand {op_id} at or after itself",
+                        self.features[pos].name
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "new op for {} references undefined operand {op_id}",
+                        self.features[pos].name
+                    ));
+                }
+            }
+        }
+        self.features[pos].op = op;
+        Ok(())
+    }
+
+    /// M8: direct-modeling Push/Pull. Takes a M6 face key (`F<id>:<tag>`,
+    /// optional `#k` component suffix) and moves that face `delta` mm
+    /// along its outward normal by rewriting the OWNING feature's
+    /// parameters — ids and names untouched, so every downstream
+    /// reference and face key survives the pull (that's the whole point
+    /// of the M6 identity model). CSG nodes mint no keys, so pulling a
+    /// cut's wall edits the TOOL feature, exactly as direct modelers do.
+    ///
+    /// v1 semantics (documented deviations): boxes/cylinders are
+    /// origin-centered, so cap pulls grow symmetrically (a one-sided
+    /// face move would need a placement feature; parked); sketch-profile
+    /// walls and revolve caps are rejected with a reason, not silently.
+    pub fn push_pull(&mut self, face_key: &str, delta: f64) -> Result<FeatureId, String> {
+        if !delta.is_finite() {
+            return Err("push/pull delta must be finite".into());
+        }
+        let (fid_s, tag_full) = face_key
+            .split_once(':')
+            .ok_or_else(|| format!("face key {face_key:?} must look like F<id>:<tag>"))?;
+        let tag = tag_full.split('#').next().unwrap_or(tag_full);
+        let fid = match fid_s.trim().strip_prefix('F') {
+            Some(n) => n
+                .parse::<u32>()
+                .map(FeatureId)
+                .map_err(|_| format!("bad feature id in face key {face_key:?}"))?,
+            None => return Err(format!("face key {face_key:?} must start with F<id>:")),
+        };
+        let pos = self
+            .pos_of(fid)
+            .ok_or_else(|| format!("no feature with id {fid}"))?;
+        if delta == 0.0 {
+            return Ok(fid);
+        }
+        use GeoNode::*;
+        match &mut self.features[pos].op {
+            Extrude { height, offset, .. } => match tag {
+                "cap:top" => {
+                    let h = *height + delta;
+                    if h <= 0.0 {
+                        return Err(format!("push/pull would collapse extrude height to {h}"));
+                    }
+                    *height = h;
+                }
+                "cap:bottom" => {
+                    let h = *height + delta;
+                    if h <= 0.0 {
+                        return Err(format!("push/pull would collapse extrude height to {h}"));
+                    }
+                    *offset -= delta;
+                    *height = h;
+                }
+                other if other.starts_with("wall:") => {
+                    return Err(
+                        "profile walls are pushed by editing the sketch, not the extrude".into(),
+                    );
+                }
+                other => return Err(format!("unknown extrude face tag {other:?}")),
+            },
+            Box { w, h, d } => match tag {
+                "face:+x" | "face:-x" => {
+                    let v = *w + delta;
+                    if v <= 0.0 {
+                        return Err(format!("push/pull would collapse width to {v}"));
+                    }
+                    *w = v;
+                }
+                "face:+y" | "face:-y" => {
+                    let v = *h + delta;
+                    if v <= 0.0 {
+                        return Err(format!("push/pull would collapse height to {v}"));
+                    }
+                    *h = v;
+                }
+                "face:+z" | "face:-z" => {
+                    let v = *d + delta;
+                    if v <= 0.0 {
+                        return Err(format!("push/pull would collapse depth to {v}"));
+                    }
+                    *d = v;
+                }
+                other => return Err(format!("unknown box face tag {other:?}")),
+            },
+            Cylinder { r, h, .. } => match tag {
+                "cap:+y" | "cap:-y" => {
+                    let v = *h + delta;
+                    if v <= 0.0 {
+                        return Err(format!("push/pull would collapse cylinder height to {v}"));
+                    }
+                    *h = v;
+                }
+                "wall:cyl" => {
+                    let v = *r + delta;
+                    if v <= 0.0 {
+                        return Err(format!("push/pull would collapse cylinder radius to {v}"));
+                    }
+                    *r = v;
+                }
+                other => return Err(format!("unknown cylinder face tag {other:?}")),
+            },
+            Sphere { r, .. } => {
+                if tag != "surface" {
+                    return Err(format!("unknown sphere face tag {tag:?}"));
+                }
+                let v = *r + delta;
+                if v <= 0.0 {
+                    return Err(format!("push/pull would collapse sphere radius to {v}"));
+                }
+                *r = v;
+            }
+            Torus { .. } => {
+                return Err(
+                    "torus push/pull is parked: two radii, which one moves is a design call".into(),
+                );
+            }
+            Revolve { .. } => {
+                return Err("revolve caps are angular sweeps; push/pull there is parked".into());
+            }
+            Move { node, .. } => {
+                return Err(format!(
+                    "F{fid} is a move; its faces belong to the moved feature (pull F{}:<tag> instead)",
+                    node.0
+                ));
+            }
+            Union { .. } | Cut { .. } | Intersect { .. } => {
+                return Err(format!(
+                    "F{fid} is a boolean; boolean faces inherit the tool's key — pull the tool"
+                ));
+            }
+        }
+        Ok(fid)
+    }
+
     /// Timeline position of a feature id.
     pub fn pos_of(&self, id: FeatureId) -> Option<usize> {
         self.by_id.get(&id).copied()
@@ -260,17 +504,19 @@ impl Timeline {
         self.pos_of(id).map(|p| &self.features[p])
     }
 
-    /// The root solid is the LAST feature (unchanged M3 convention).
+    /// The root solid is the LAST **live** feature (M8: suppressed
+    /// features are skipped; with nothing suppressed this is the M3
+    /// last-feature convention).
     pub fn root(&self) -> Option<FeatureId> {
-        self.features.last().map(|f| f.id)
+        self.features
+            .iter()
+            .rev()
+            .find(|f| !f.suppressed)
+            .map(|f| f.id)
     }
 
     pub fn root_pos(&self) -> Option<usize> {
-        if self.features.is_empty() {
-            None
-        } else {
-            Some(self.features.len() - 1)
-        }
+        self.features.iter().rposition(|f| !f.suppressed)
     }
 
     fn operands(op: &GeoNode) -> Vec<FeatureId> {

@@ -519,6 +519,12 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
             continue;
         }
 
+        // M8: a leading '!' marks the feature suppressed in the file
+        // (grammar docs/MODEL_FILE.md). Stripped before the id-pin split.
+        let (suppressed, lhs) = match lhs.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, lhs),
+        };
         // M6: optional feature-id pin `NAME@K` on geometry statements.
         let (nm, pin) = match lhs.split_once('@') {
             Some((n, k)) => {
@@ -540,6 +546,13 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
 
         // M4 sketch statements live in their own tables, not the timeline.
         if is_sketch_call(&call) {
+            if suppressed {
+                return Err(err(
+                    lineno,
+                    1,
+                    "suppression marker (!) is only allowed on geometry nodes".to_string(),
+                ));
+            }
             if pin.is_some() {
                 return Err(err(
                     lineno,
@@ -807,15 +820,17 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
             },
             _ => unreachable!("signature matched above"),
         };
-        match pin {
+        let new_id = match pin {
             Some(id) => {
                 graph
                     .push_with_id(&name, id, node)
                     .map_err(|m| err(lineno, 1, m))?;
+                id
             }
-            None => {
-                graph.push(&name, node).map_err(|m| err(lineno, 1, m))?;
-            }
+            None => graph.push(&name, node).map_err(|m| err(lineno, 1, m))?,
+        };
+        if suppressed && let Some(f) = graph.features.iter_mut().find(|f| f.id == new_id) {
+            f.suppressed = true;
         }
         node_count += 1;
     }
@@ -833,6 +848,55 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
         graph,
         sketches,
     })
+}
+
+/// M8: canonical re-emission for `physcad edit --out`. Values inlined
+/// (params collapse to their evaluated numbers), comments dropped,
+/// every id pinned (`name@K`) so later edits/inserts are stable, and
+/// suppressed features re-emitted with the `!` marker. Files that
+/// contain sketches are REFUSED rather than emitted with them lost.
+pub fn canonical_pcm(m: &Model) -> Result<String, String> {
+    if !m.sketches.is_empty() {
+        return Err(
+            "canonical re-emission does not yet support sketch statements (M8 limit)".to_string(),
+        );
+    }
+    let n_of = |id: FeatureId| -> String {
+        m.graph
+            .feature(id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| format!("MISSING-{id}"))
+    };
+    let mut out =
+        String::from("# canonical re-emission by physcad edit (values inlined; ids pinned)\n");
+    if (m.density_g_cm3 - 1.0).abs() > f64::EPSILON {
+        out.push_str(&format!("density = {}\n", m.density_g_cm3));
+    }
+    for f in &m.graph.features {
+        let bang = if f.suppressed { "!" } else { "" };
+        let call = match &f.op {
+            GeoNode::Box { w, h, d } => format!("box({}, {}, {})", w, h, d),
+            GeoNode::Cylinder { r, h, segs } => format!("cylinder({}, {}, {})", r, h, segs),
+            GeoNode::Sphere { r, rings, segs } => format!("sphere({}, {}, {})", r, rings, segs),
+            GeoNode::Torus {
+                r,
+                tube,
+                major_segs,
+                minor_segs,
+            } => format!("torus({}, {}, {}, {})", r, tube, major_segs, minor_segs),
+            GeoNode::Move { node, x, y, z } => {
+                format!("move({}, {}, {}, {})", n_of(*node), x, y, z)
+            }
+            GeoNode::Union { a, b } => format!("union({}, {})", n_of(*a), n_of(*b)),
+            GeoNode::Cut { a, b } => format!("cut({}, {})", n_of(*a), n_of(*b)),
+            GeoNode::Intersect { a, b } => format!("intersect({}, {})", n_of(*a), n_of(*b)),
+            GeoNode::Extrude { .. } | GeoNode::Revolve { .. } => {
+                return Err("model references sketches; canonical re-emission blocked".into());
+            }
+        };
+        out.push_str(&format!("{bang}{}@{} = {call}\n", f.name, f.id.0));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

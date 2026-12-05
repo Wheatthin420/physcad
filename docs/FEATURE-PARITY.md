@@ -64,7 +64,7 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 
 | target function | ours | K | our state / evidence |
 |---|---|---|---|
-| Timeline and direct editing | PARTIAL |  | timeline.rs FeatureId + insert_at/rename; NO suppress, reorder, group or direct Push/Pull |
+| Timeline and direct editing | PARTIAL |  | M8 shipped: suppress/unsuppress (live-consumer guard), reorder (move_to, dependency-checked), edit-suppressed (set_op), direct Push/Pull via face keys (Timeline::push_pull; tool-wall pulls edit the tool). Still missing: group, roll back. `.pcm` `!` marker + canonical re-emission (`physcad edit --out`) |
 | Stable references | PARTIAL |  | naming.rs analytic FaceRecords + NAME@K pins; mesh-continuity heuristic, FM-1..FM-7 documented in NAMING.md |
 | Extrude | PARTIAL |  | sweep.rs distance-only; no symmetric / two-side / up-to-face / taper / start offset |
 | Revolve | PARTIAL |  | sweep.rs full + angle about an axis; no two-sided |

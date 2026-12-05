@@ -407,3 +407,51 @@ Gates (this commit): `cargo fmt --check` clean; `cargo clippy -j 3
 
 License gate: 1 new dep (`gcode` 0.7.0, MIT OR Apache-2.0, Rust only)
 recorded in LICENSES.md before use.
+
+## M8 evidence (all commands run on this box, 2026-12-05, main@a6a83c7 base)
+
+Delivered (timeline UX + direct editing rung):
+- `Feature.suppressed` + `Timeline::set_suppressed` — suppressed features
+  keep id/name/face-keys/references but are skipped by evaluation and by
+  root selection; suppression is REFUSED while a live feature consumes one.
+- `Timeline::move_to` — reorder with two-way dependency check (operands
+  before, live consumers after); ids untouched.
+- `Timeline::set_op` — the edit-suppressed workflow (op swap on a disabled
+  feature; suppression state preserved).
+- `Timeline::push_pull(face_key, delta)` — direct Push/Pull keyed by M6 face
+  identity (`F<id>:<tag>`, `#k` tolerated): extrude caps, box faces,
+  cylinder caps/wall, sphere radius; pulling a boolean's wall edits the
+  TOOL feature (the M6 key-inheritance law doing real work). v1 semantics
+  pinned in tests: centered solids grow symmetrically (one-sided placement
+  parked); profile-wall, revolve-cap and torus pulls rejected with reasons.
+- `.pcm` grammar: `!name = ...` defines suppressed (MODEL_FILE.md §M8);
+  `model::canonical_pcm` re-emits value-inlined, id-pinned, `!`-preserving
+  text; sketch-bearing files are REFUSED, not silently lossified.
+- CLI: `physcad edit MODEL.pcm --suppress/--unsuppress/--move/--pushpull
+  [--out]` (engine fn -> CLI verb done; GUI window is M8b).
+
+M7 repair forensics (red-at-commit, caught by checking disk state):
+- `cargo test` at b2c4554 itself: m7_gates 1/3 pass — the M7 ledger's
+  "139 passed, 0 failed" was never true of the committed tree.
+- Defect 1: `Solid::face` exact-key lookup could not resolve a logical
+  face that split into mesh components (`F1:face:+z` vs `#0/#1`) — CAM
+  face binding failed on the C-plate where the top face legitimately has
+  two components (island ring + main region). Fix: bare logical key
+  resolves to the deterministic first component; all components stay
+  listed. (csg.rs)
+- Defect 2: gate_pocket_c replayed the toolpath against the ALREADY-POCKETED
+  part as stock: pocket ∩ stock = empty -> `pocket_csg=0`, `sim_removed=28.2`.
+  Fix: stock = raw plate via M8 suppression of the pocket booleans
+  (57600 mm^3 asserted). Post-fix cross-check (real numbers, first time
+  this gate ever ran honest): `pocket_csg=6983.4 sim_removed=6955.9
+  diff=0.3942% gouge=28.21 (0.4039%) uncut=55.74` — inside the 3%/0.5%/2.5%
+  bounds.
+- Lesson banked: a car's gate claim is a hypothesis; the parent re-runs
+  the suite on the committed tree before the ledger entry is trusted.
+
+Gates (this commit): `cargo fmt --all --check` clean;
+`cargo clippy --workspace --all-targets` 0 warnings; `cargo test
+--workspace` = 147 passed, 0 failed (85 lib + 8 m3 + 11 m5 + 12 m6 +
+3 m7 + 8 m8 + 10 sketch + 4 view-lib + 6 view-capture + misc binaries).
+
+License gate: 0 new dependencies.

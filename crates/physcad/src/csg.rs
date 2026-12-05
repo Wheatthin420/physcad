@@ -77,10 +77,19 @@ impl Solid {
         self.volume_mm3 * density_g_cm3 / 1000.0
     }
 
-    /// M6: the face whose key matches exactly (component suffixes
-    /// included), if any. The re-bind tests assert on this.
+    /// M6/M8: look up a named face. An exact `key` match wins; if the
+    /// logical face split into mesh components (`key#0`, `key#1`, … —
+    /// NAMING.md component suffixes), the bare logical key resolves to
+    /// its deterministic FIRST component. All components lie on the
+    /// same plane, so callers who need "the face" (CAM
+    /// top-of-pocket, picking) get a sound answer, while `faces` keeps
+    /// every component visible for callers who need them all.
     pub fn face(&self, key: &str) -> Option<&NamedFace> {
-        self.faces.iter().find(|f| f.key == key)
+        self.faces.iter().find(|f| f.key == key).or_else(|| {
+            self.faces
+                .iter()
+                .find(|f| f.key.starts_with(&format!("{key}#")))
+        })
     }
 }
 
@@ -272,12 +281,24 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
     let mut cache: Vec<Option<Manifold>> = (0..graph.features.len()).map(|_| None).collect();
     let mut tables: Vec<FaceTable> = vec![Vec::new(); graph.features.len()];
     let pos_of = |fid: FeatureId| -> Result<usize, KernelError> {
-        graph
+        let p = graph
             .pos_of(fid)
-            .ok_or_else(|| KernelError(format!("operand {fid} is not defined in this timeline")))
+            .ok_or_else(|| KernelError(format!("operand {fid} is not defined in this timeline")))?;
+        if graph.features[p].suppressed {
+            return Err(KernelError(format!(
+                "operand {fid} ({}) is suppressed",
+                graph.features[p].name
+            )));
+        }
+        Ok(p)
     };
     for i in 0..=root {
         let feat = &graph.features[i];
+        if feat.suppressed {
+            // M8: suppressed features keep their id/name/references but
+            // are not evaluated; root() already skips past them.
+            continue;
+        }
         let name = feat.name.clone();
         let id = feat.id;
         let built = match &feat.op {
