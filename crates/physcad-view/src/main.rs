@@ -3,7 +3,8 @@ use std::path::PathBuf;
 fn usage() -> ! {
     eprintln!(
         "usage: physcad-view [--capture OUT.png [--width W --height H]]\n\
-         \x20 with no args: open an interactive window (needs a display)"
+         \x20 [--model FILE.pcm] open the M8b timeline editor on a model\n\
+         \x20 with no args: open the demo window (needs a display)"
     );
     std::process::exit(2);
 }
@@ -11,6 +12,7 @@ fn usage() -> ! {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut capture: Option<PathBuf> = None;
+    let mut model_path: Option<PathBuf> = None;
     let mut width = 1280u32;
     let mut height = 720u32;
     while let Some(a) = args.next() {
@@ -48,6 +50,13 @@ fn main() {
                     }
                 }
             }
+            "--model" => {
+                let Some(v) = args.next() else {
+                    eprintln!("--model requires a path");
+                    usage();
+                };
+                model_path = Some(PathBuf::from(v));
+            }
             "-h" | "--help" => usage(),
             other => {
                 eprintln!("unknown argument: {other}");
@@ -75,7 +84,26 @@ fn main() {
             );
         }
         None => {
-            if let Err(e) = physcad_view::app::run() {
+            if let Some(p) = model_path {
+                let src = match std::fs::read_to_string(&p) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("cannot read {}: {e}", p.display());
+                        std::process::exit(1);
+                    }
+                };
+                let model = match physcad::model::parse_model(&src, &p.display().to_string()) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("parse failed: {e:?}");
+                        std::process::exit(1);
+                    }
+                };
+                if let Err(e) = physcad_view::app::run_model(model, p) {
+                    eprintln!("viewer exited with error: {e}");
+                    std::process::exit(1);
+                }
+            } else if let Err(e) = physcad_view::app::run() {
                 eprintln!("viewer exited with error: {e}");
                 std::process::exit(1);
             }

@@ -325,7 +325,7 @@ fn render_scene_png_view(
                 })
                 .collect();
             let vbo = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(item.name),
+                label: Some(item.name.as_str()),
                 size: (vertices.len() * std::mem::size_of::<Vertex>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,

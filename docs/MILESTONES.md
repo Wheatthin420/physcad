@@ -455,3 +455,24 @@ Gates (this commit): `cargo fmt --all --check` clean;
 3 m7 + 8 m8 + 10 sketch + 4 view-lib + 6 view-capture + misc binaries).
 
 License gate: 0 new dependencies.
+
+## M8b evidence (2026-12-05, GUI timeline window)
+
+- `physcad-view --model FILE.pcm` opens the M8b timeline window: every
+  panel action calls the same engine method as the CLI verb (set_suppressed
+  / move_to / push_pull / canonical_pcm) — parity law holds at the window.
+- Guard refusals surface verbatim in the status line (red), state untouched
+  ("panel says why and puts it back").
+- Push/Pull lists the selected feature's M6 face keys from the evaluated
+  solid (evaluate_with: sketch-bearing models included — caught at smoke).
+- Save writes the canonical re-emission to `<name>.edited.pcm`; sketch-file
+  refusal from the writer shows as status error, nothing written.
+- Scene auto-scales any model to ~4 units resting on the ground plane.
+- Headless smoke gate: TimelineApp state builds from examples/pocket-plate.pcm
+  (scene tris + named-face inventory asserted) — window logic testable
+  without a display.
+- Not yet: pixel-pinned labels/layout vs target screenshots (none public;
+  awaiting operator references), undo/redo, groups, failed-feature badge.
+
+Gates: fmt clean; clippy 0 warnings; `cargo test --workspace` =
+148 passed, 0 failed (was 147; +1 m8b_smoke).

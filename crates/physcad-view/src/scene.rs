@@ -23,7 +23,7 @@ pub const M5_MODEL_NAME: &str = "examples/sketch-plate.pcm";
 
 #[derive(Clone, Debug)]
 pub struct SceneItem {
-    pub name: &'static str,
+    pub name: String,
     pub mesh: Mesh,
     pub translation: Vec3,
     /// Uniform scale (mm -> scene units for kernel-built parts).
@@ -46,8 +46,8 @@ impl SceneItem {
 }
 
 pub fn sample_scene() -> Vec<SceneItem> {
-    let plain = |name, mesh, translation, color| SceneItem {
-        name,
+    let plain = |name: &str, mesh, translation, color| SceneItem {
+        name: name.to_string(),
         mesh,
         translation,
         scale: 1.0,
@@ -101,7 +101,7 @@ pub fn csg_demo_scene() -> Result<Vec<SceneItem>, String> {
     let scale = 0.05f32; // 60 mm -> 3 scene units
     Ok(vec![
         SceneItem {
-            name: "bore-plate (CSG)",
+            name: "bore-plate (CSG)".to_string(),
             mesh: s.mesh.clone(),
             translation: Vec3::new(0.0, 6.0 * scale, 0.0), // half plate height in scene units
             scale,
@@ -115,7 +115,7 @@ pub fn csg_demo_scene() -> Result<Vec<SceneItem>, String> {
             ),
         },
         SceneItem {
-            name: "torus ring (CSG)",
+            name: "torus ring (CSG)".to_string(),
             mesh: t.mesh,
             // R=8, tube=2 mm -> outer dia 20 mm -> 1.0 scene unit; center at
             // tube radius so the ring rests flat on the ground plane.
@@ -230,9 +230,9 @@ pub fn sketch_demo_scene() -> Result<Vec<SceneItem>, String> {
         };
         items.push(SceneItem {
             name: if is_point {
-                "sketch point"
+                "sketch point".to_string()
             } else {
-                "sketch curve"
+                "sketch curve".to_string()
             },
             mesh,
             translation: Vec3::ZERO,
@@ -290,7 +290,7 @@ pub fn m5_scene() -> Result<Vec<SceneItem>, String> {
     let scale = 0.05f32; // 60 mm -> 3 scene units
     Ok(vec![
         SceneItem {
-            name: "sketch-plate (extrude+CSG)",
+            name: "sketch-plate (extrude+CSG)".to_string(),
             mesh: lay_flat(&plate.mesh),
             translation: Vec3::ZERO, // z in [0,12] -> world y in [0,0.6], rests on ground
             scale,
@@ -304,7 +304,7 @@ pub fn m5_scene() -> Result<Vec<SceneItem>, String> {
             ),
         },
         SceneItem {
-            name: "revolved bushing",
+            name: "revolved bushing".to_string(),
             mesh: lay_flat(&bush.mesh),
             translation: Vec3::new(2.6, 14.0 * scale, 0.0), // radius 14 -> rests on ground
             scale,
@@ -315,6 +315,50 @@ pub fn m5_scene() -> Result<Vec<SceneItem>, String> {
             ),
         },
     ])
+}
+
+/// M8b: evaluate a .pcm model into a single SceneItem, auto-scaled to fit
+/// ~4 scene units and resting on the ground plane, plus the evaluated
+/// Solid so the UI can list its face keys for Push/Pull.
+pub fn model_scene(
+    model: &physcad::model::Model,
+) -> Result<(Vec<SceneItem>, physcad::csg::Solid), String> {
+    let solid =
+        physcad::csg::evaluate_with(&model.graph, &model.sketches).map_err(|e| e.to_string())?;
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in &solid.mesh.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let span = (hi[0] - lo[0])
+        .max(hi[1] - lo[1])
+        .max(hi[2] - lo[2])
+        .max(1e-6);
+    let scale = 4.0 / span;
+    let translation = Vec3::new(
+        -(lo[0] + hi[0]) * 0.5 * scale,
+        -lo[1] * scale,
+        -(lo[2] + hi[2]) * 0.5 * scale,
+    );
+    Ok((
+        vec![SceneItem {
+            name: model.name.clone(),
+            mesh: solid.mesh.clone(),
+            translation,
+            scale,
+            color: [0.30, 0.45, 0.80],
+            info: format!(
+                "V {:.1} mm^3 | m {:.1} g | genus {} | {} tris",
+                solid.volume_mm3,
+                solid.mass_g(model.density_g_cm3),
+                solid.genus,
+                solid.num_tri,
+            ),
+        }],
+        solid,
+    ))
 }
 
 #[cfg(test)]
