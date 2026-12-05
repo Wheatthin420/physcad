@@ -476,3 +476,30 @@ License gate: 0 new dependencies.
 
 Gates: fmt clean; clippy 0 warnings; `cargo test --workspace` =
 148 passed, 0 failed (was 147; +1 m8b_smoke).
+
+## M8c evidence (2026-12-05, reference-mined layout)
+
+Operator said the target was "meant to be like SolidWorks"; no screenshots
+available, so frames were mined from the OFFICIAL tutorial videos
+(Physics Anonymous: UI+Sketches o-HwaRaLR24, Modeling iaX9kNWFOCw) at
+480p, one frame/20s + targeted 3x crops. Facts extracted (layout/labels
+only; no assets copied):
+- BROWSER tree docked top-right: "BROWSER" header + count ("N BODIES"
+  style), Search box, tree rows ~18px with disclosure/icon/name;
+  preferences expose Show checkboxes / icons / names / feature type.
+- Timeline is a HORIZONTAL bottom strip: accent component-name label,
+  transport glyphs (skip-first |<<, prev <, next >, skip-last >>|),
+  separator, one ICON chip per op (no text; hover shows name), active
+  chip blue-highlighted, vertical playhead marker at the end.
+- Command panels (Push/Pull, Fillet/Chamfer) dock right below the tree,
+  key/value rows + accent confirm button.
+- Status readout at bottom-right ("0 ms. Messages"); tool hint bottom-left.
+
+Applied to TimelineApp: right BROWSER dock (count header, Search filter,
+rows), bottom chip strip with working transport (step_by/select_edge,
+headless-tested), PUSH / PULL command block, status at strip's right end.
+Rollback playhead semantics NOT faked: engine lacks a history marker
+(ladder row); transport currently moves selection only — stated in code.
+
+Gates: fmt clean; clippy 0; cargo test --workspace = 149 passed, 0 failed
+(+1 transport test). Frame extracts live in the session scratch dir only.

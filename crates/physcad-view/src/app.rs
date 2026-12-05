@@ -177,12 +177,17 @@ pub fn run() -> eframe::Result {
     )
 }
 
-// ---- M8b: timeline editor window --------------------------------------
+// ---- M8b/M8c: timeline editor window ----------------------------------
 //
-// Backed directly by the M8 engine: every panel action calls the same
-// Timeline methods the `physcad edit` CLI verb uses, and engine guard
-// refusals are surfaced verbatim in the status line ("the panel says
-// why and puts it back" behavior from the target app's release notes).
+// Layout mined from the target app's official tutorial frames (YouTube
+// o-HwaRaLR24 / iaX9kNWFOCw, 2026-12-05): BROWSER tree docked top-right
+// (checkbox + icon + name + feature type per row, count in the header),
+// a horizontal timeline strip of icon chips along the bottom with
+// transport glyphs (skip-to-first / previous / next / skip-to-last) and
+// the current feature highlighted, the command panel (Push/Pull) docked
+// right below the tree, and a status readout at the strip's right end.
+// Engine guard refusals surface verbatim ("panel says why and puts it
+// back"). Every action calls the same Timeline methods as `physcad edit`.
 
 pub struct TimelineApp {
     camera: OrbitCamera,
@@ -192,10 +197,30 @@ pub struct TimelineApp {
     visible: Vec<bool>,
     pub solid: physcad::csg::Solid,
     pub selected: Option<usize>,
+    search_buf: String,
     face_buf: String,
     delta_buf: String,
     status: String,
     status_err: bool,
+}
+
+/// One-glyph icon per feature kind for the timeline chips (target app
+/// uses icon chips with no text; hover reveals the name).
+fn op_glyph(op: &physcad::timeline::GeoNode) -> &'static str {
+    let tag = format!("{:?}", op);
+    match tag.split('{').next().unwrap_or("") {
+        "Box" => "\u{25a3}",       // ▣
+        "Cylinder" => "\u{25ce}",  // ◎
+        "Sphere" => "\u{25ef}",    // ◯
+        "Torus" => "\u{25cc}",     // ◌
+        "Extrude" => "\u{21c8}",   // ⇈
+        "Revolve" => "\u{21bb}",   // ↻
+        "Move" => "\u{2725}",      // ✥
+        "Union" => "\u{222a}",     // ∪
+        "Cut" => "\u{2216}",       // ∖
+        "Intersect" => "\u{2229}", // ∩
+        _ => "\u{2022}",           // •
+    }
 }
 
 impl TimelineApp {
@@ -213,6 +238,7 @@ impl TimelineApp {
             visible,
             solid,
             selected: None,
+            search_buf: String::new(),
             face_buf: String::new(),
             delta_buf: "1.0".to_string(),
             status: "ready".to_string(),
@@ -235,31 +261,143 @@ impl TimelineApp {
         self.status = msg.into();
         self.status_err = err;
     }
+
+    /// Transport glyphs step the current selection along the timeline
+    /// (rollback semantics arrive with the engine's history marker).
+    pub fn step_by(&mut self, d: isize) {
+        let n = self.model.graph.features.len() as isize;
+        if n == 0 {
+            self.selected = None;
+            return;
+        }
+        let cur = self.selected.map(|i| i as isize).unwrap_or(-1);
+        let next = (cur + d).clamp(0, n - 1);
+        self.selected = Some(next as usize);
+    }
+
+    pub fn select_edge(&mut self, first: bool) {
+        let n = self.model.graph.features.len();
+        self.selected = if n == 0 {
+            None
+        } else if first {
+            Some(0)
+        } else {
+            Some(n - 1)
+        };
+    }
 }
 
 impl eframe::App for TimelineApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::left("timeline")
+        // --- bottom timeline strip (icons only, transport, status end) --
+        egui::Panel::bottom("timeline")
+            .default_size(54.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(self.model.name.clone())
+                            .color(egui::Color32::from_rgb(80, 160, 255)),
+                    );
+                    ui.separator();
+                    if ui.button("\u{23ee}").clicked() {
+                        self.select_edge(true);
+                    }
+                    if ui.button("\u{25c0}").clicked() {
+                        self.step_by(-1);
+                    }
+                    if ui.button("\u{25b6}").clicked() {
+                        self.step_by(1);
+                    }
+                    if ui.button("\u{23ed}").clicked() {
+                        self.select_edge(false);
+                    }
+                    ui.separator();
+                    egui::ScrollArea::horizontal()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (i, f) in self.model.graph.features.iter().enumerate() {
+                                    let g = op_glyph(&f.op);
+                                    let supp = f.suppressed;
+                                    let is_sel = self.selected == Some(i);
+                                    let mut txt = egui::RichText::new(g).size(18.0);
+                                    if supp {
+                                        txt = txt.weak().strikethrough();
+                                    }
+                                    let btn = ui
+                                        .add(
+                                            egui::Button::new(txt)
+                                                .selected(is_sel)
+                                                .min_size(egui::vec2(30.0, 30.0)),
+                                        )
+                                        .on_hover_text(format!(
+                                            "{} ({})",
+                                            f.name,
+                                            if supp { "suppressed" } else { "live" }
+                                        ));
+                                    if btn.clicked() {
+                                        self.selected = if is_sel { None } else { Some(i) };
+                                    }
+                                }
+                            });
+                        });
+                    let rt = if self.status_err {
+                        egui::RichText::new(&self.status)
+                            .color(egui::Color32::from_rgb(220, 90, 90))
+                    } else {
+                        egui::RichText::new(&self.status).weak()
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        ui.label(rt);
+                    });
+                });
+            });
+
+        // --- right dock: BROWSER tree + command panel -------------------
+        egui::Panel::right("browser")
             .default_size(330.0)
             .resizable(true)
             .show(ui, |ui| {
-                ui.heading("PhysCAD — timeline");
-                ui.label(
-                    egui::RichText::new(self.source.display().to_string())
-                        .weak()
-                        .small(),
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("BROWSER")
+                            .strong()
+                            .color(egui::Color32::from_rgb(190, 190, 200)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} FEATURES",
+                                self.model.graph.features.len()
+                            ))
+                            .weak()
+                            .small(),
+                        );
+                    });
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_buf)
+                        .hint_text("Search")
+                        .desired_width(ui.available_width()),
                 );
                 ui.separator();
-                ui.heading("Timeline");
 
                 let mut sel = self.selected;
                 let mut toggle: Option<(physcad::timeline::FeatureId, bool, String)> = None;
                 let mut mv: Option<(physcad::timeline::FeatureId, String, isize)> = None;
 
+                let filter = self.search_buf.clone();
                 egui::ScrollArea::vertical()
-                    .max_height(260.0)
+                    .max_height(ui.available_height() * 0.45)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for (i, f) in self.model.graph.features.iter().enumerate() {
+                            if !filter.is_empty()
+                                && !f.name.to_lowercase().contains(&filter.to_lowercase())
+                            {
+                                continue;
+                            }
                             let id = f.id;
                             let name = f.name.clone();
                             let supp = f.suppressed;
@@ -271,7 +409,7 @@ impl eframe::App for TimelineApp {
                             let is_sel = sel == Some(i);
                             ui.horizontal(|ui| {
                                 if ui
-                                    .selectable_label(is_sel, if is_sel { "▸" } else { " " })
+                                    .selectable_label(is_sel, if is_sel { "\u{25b8}" } else { " " })
                                     .clicked()
                                 {
                                     sel = Some(i);
@@ -291,10 +429,10 @@ impl eframe::App for TimelineApp {
                                 }
                                 ui.label(egui::RichText::new(op).weak().small());
                                 if is_sel {
-                                    if ui.button("↑").clicked() {
+                                    if ui.button("\u{2191}").clicked() {
                                         mv = Some((id, name.clone(), -1));
                                     }
-                                    if ui.button("↓").clicked() {
+                                    if ui.button("\u{2193}").clicked() {
                                         mv = Some((id, name.clone(), 1));
                                     }
                                 }
@@ -332,7 +470,11 @@ impl eframe::App for TimelineApp {
                 }
 
                 ui.separator();
-                ui.heading("Push/Pull");
+                ui.label(
+                    egui::RichText::new("PUSH / PULL")
+                        .strong()
+                        .color(egui::Color32::from_rgb(190, 190, 200)),
+                );
                 let keys: Vec<String> = match self.selected {
                     Some(i) => {
                         let fid = self.model.graph.features[i].id;
@@ -346,7 +488,7 @@ impl eframe::App for TimelineApp {
                     None => Vec::new(),
                 };
                 if keys.is_empty() {
-                    ui.weak("select a feature; its faces appear here");
+                    ui.weak("pick a feature; its faces appear here");
                 } else {
                     egui::ScrollArea::vertical()
                         .max_height(90.0)
@@ -405,13 +547,7 @@ impl eframe::App for TimelineApp {
                         };
                     }
                 });
-                let rt = if self.status_err {
-                    egui::RichText::new(&self.status).color(egui::Color32::from_rgb(220, 90, 90))
-                } else {
-                    egui::RichText::new(&self.status).weak()
-                };
-                ui.label(rt);
-                ui.label("drag: orbit · scroll: zoom");
+                ui.label("drag: orbit \u{b7} scroll: zoom");
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -433,7 +569,7 @@ impl eframe::App for TimelineApp {
 }
 
 pub fn run_model(model: physcad::model::Model, source: std::path::PathBuf) -> eframe::Result {
-    let title = format!("PhysCAD — {} (M8b timeline)", model.name);
+    let title = format!("PhysCAD \u{2014} {} (timeline)", model.name);
     let app = match TimelineApp::new(model, source) {
         Ok(app) => app,
         Err(e) => {
