@@ -238,3 +238,42 @@ and the face-contact zero law re-gates through the solver (M11c demo:
 all six solved-pair ANDs exactly +0.0 at the bits). 2-operand
 `coincident_plane` without a mover is CARRIED with the reason named,
 same as the axis form.
+
+## M12d: interference face-pair attribution (keys, not indices)
+
+`physcad interference` / the assembly window's CLASHES rows now NAME
+the offending face pair per component pair, always with NAMING face
+keys (`F{declaring feature}:{tag}`) resolved from the components' OWN
+declaring tables — `Evaluated::tables` hands back the same transformed
+records evaluation built (component/rotcomponent/placed arms), never a
+second table and never a mesh index that could drift. Two laws:
+
+- **Overlap pairing (nonzero AND):** for every weld-connected
+  component of the AND boundary (same vertex-bit weld law as the `#k`
+  splitting), the reported pairs are declaring PLANE faces — one from
+  each side — that BRACKET that component: both facets nonempty on the
+  region boundary, the planes parallel (normal agreement tolerance
+  1e-9, dwarfing the ~2e-16 quaternion residue of rotated records,
+  refusing any real tilt), and every triangle of the component between
+  the two supporting planes. `gap_mm` is the exact f64 slab thickness.
+  A containment overlap (every region facet from one side) names
+  nothing — honest, no fake pair.
+- **Touch pairing (exact-0.0 AND):** declaring plane faces, one per
+  side, COPLANAR within `MATCH_EPS` (the standing NAMING
+  classification tolerance) whose in-plane facet regions genuinely
+  overlap: triangle-triangle clip (Sutherland-Hodgman, pure f64) area
+  > 1e-6 mm². Coplanar declaring planes with disjoint regions (the
+  m11 demo's lug twins share x/z planes) name NOTHING; shared-edge
+  contact clips to a degenerate polygon and names nothing. The AND
+  volume stays exactly +0.0 bits — the pinned zero law is re-gated
+  THROUGH the attribution, and solved `coincident_plane` mates land
+  here: the solve writes the mover so the operand faces' declaring
+  planes coincide bit-exactly (M11c's exact closed forms), and the
+  report names that contact pair at gap 0.0.
+
+Determinism: attribution is pure f64 arithmetic over kernel meshes +
+record tables — pair lists sort by (a_key, b_key, gap bits), so same
+text + same binary gives byte-identical interference stdout across
+processes (gated x2 in m12d_determinism.rs). Curved-face pairing
+(cylinder walls/caps) is out of this rung: non-plane records declare
+no pair and the region they bound stays unnamed rather than guessed.

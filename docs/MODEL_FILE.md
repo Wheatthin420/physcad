@@ -377,3 +377,17 @@ Readouts (see `physcad bom` / `physcad interference`):
   (docs/NAMING.md M11); BOM rows key on the shared body definition.
 - interference uses pairwise kernel AND; solids touching at a face
   report volume exactly 0.0 (pinned law, `m11_gates`).
+- M12d (additive output lines, old format stable): each interacting
+  pair gains indented attribution lines under its pair line —
+  `    pair   F1:face:+y x F2:face:-y  (region bracketed     6.000000 mm apart)`
+  for nonzero overlaps (declaring PLANE faces bracketing the overlap
+  region; gap = exact slab thickness) and
+  `    touch  F1:face:-y x F2:face:+y  (exact face contact — AND 0.0, pinned zero law)`
+  for exact face contacts (coplanar declaring faces whose regions
+  genuinely meet). Keys follow docs/NAMING.md (M12d section) — never
+  mesh indices; stripping these lines reproduces the pre-M12d report
+  byte for byte (golden pinned in `m12d_gates`). The assembly window
+  renders the same `face_pair_line` texts as CLASHES rows, and a `BOM`
+  toggle renders the `physcad bom` verb's own rows (`bom_row_line`,
+  one format — the GUI never computes; gate `window_bom_rows_are_byte_
+  identical_to_the_bom_verb`).

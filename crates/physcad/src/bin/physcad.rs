@@ -31,6 +31,8 @@ fn usage() -> ! {
          physcad interference MODEL.pcm\n\
          \x20 M11: pairwise component interference via kernel AND; designed\n\
          \x20 overlaps report their exact overlap volume, face contact 0.0\n\
+         \x20 M12d: interacting pairs are face-pair attributed with NAMING\n\
+         \x20 keys (bracketing faces for overlaps, touch pairs at 0.0)\n\
          \n\
          physcad solve MODEL.pcm [--out SOLVED.pcm]\n\
          \x20 M11b: place-from-joint solve (fixed = exact transform copy;\n\
