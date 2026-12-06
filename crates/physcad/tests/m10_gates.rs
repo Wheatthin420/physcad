@@ -389,8 +389,7 @@ fn gate_mirror_plane_operand_validation() {
 /// duplicates DAG nodes: each instance reuses the operand manifold),
 /// genus 4, and every wall component answers to the single tool key at
 /// its lattice centroid.
-#[test]
-fn gate_rectpattern_bore_lattice_exact_volume_and_wall_components() {
+fn bore_lattice_timeline() -> Timeline {
     let mut t = Timeline::default();
     t.push(
         "plate",
@@ -444,7 +443,13 @@ fn gate_rectpattern_bore_lattice_exact_volume_and_wall_components() {
             b: FeatureId(4),
         },
     )
-    .unwrap();
+    .unwrap(); // F5
+    t
+}
+
+#[test]
+fn gate_rectpattern_bore_lattice_exact_volume_and_wall_components() {
+    let t = bore_lattice_timeline();
     let s = csg::evaluate(&t).expect("bore lattice must cut");
     const TAU: f64 = std::f64::consts::TAU;
     let a96 = 0.5 * 96.0 * 25.0 * (TAU / 96.0).sin();
@@ -666,4 +671,191 @@ fn gate_circpattern_axis_operand_validation() {
     let e = csg::evaluate(&t).expect_err("circpattern over a solid axis must fail");
     assert!(e.0.contains("not a construction axis"), "{e}");
     assert!(e.0.contains("plate"), "error names the operand: {e}");
+}
+
+/// D: patterned face records are creation-history identity — two
+/// evaluations of the same timeline give the identical key multiset
+/// with BIT-identical centroids and triangle counts (NAMING.md "What
+/// is NOT heuristic", now covering lattice/mirror components).
+#[test]
+fn gate_patterned_face_records_are_bit_deterministic_across_rebuilds() {
+    let t = bore_lattice_timeline();
+    let a = csg::evaluate(&t).unwrap();
+    let b = csg::evaluate(&t).unwrap();
+    let keys = |s: &physcad::csg::Solid| -> Vec<(String, [u64; 3], usize)> {
+        s.faces
+            .iter()
+            .map(|f| (f.key.clone(), f.centroid.map(f64::to_bits), f.num_tris))
+            .collect()
+    };
+    assert_eq!(keys(&a), keys(&b), "patterned face map must be bit-stable");
+    // and the base keys are exactly the tool/plate creation history
+    let bases: std::collections::BTreeSet<String> = a
+        .faces
+        .iter()
+        .map(|f| {
+            let k = &f.key;
+            k.split('#').next().unwrap_or(k).to_string()
+        })
+        .collect();
+    assert!(
+        bases.contains("F2:wall:cyl"),
+        "all lattice bores are ONE logical face family: {bases:?}"
+    );
+}
+
+/// D: suppress / reorder of pattern and mirror ops follow the M8 rules
+/// with M6-grade identity survival: suppressing the cut reverts the
+/// model, unsuppressing restores the patterned face map BIT-for-BIT;
+/// suppressing a live lattice is refused; dependency order protects
+/// both ends of a lattice move.
+#[test]
+fn gate_pattern_suppress_and_reorder_survive_m8_style() {
+    let mut t = bore_lattice_timeline();
+    let full = csg::evaluate(&t).unwrap();
+    let snap: Vec<(String, [u64; 3])> = full
+        .faces
+        .iter()
+        .map(|f| (f.key.clone(), f.centroid.map(f64::to_bits)))
+        .collect();
+
+    // suppress the cut root: the tool lattice becomes the model
+    t.set_suppressed(FeatureId(5), true).unwrap();
+    assert_eq!(t.root(), Some(FeatureId(4)));
+    const TAU: f64 = std::f64::consts::TAU;
+    let a96 = 0.5 * 96.0 * 25.0 * (TAU / 96.0).sin();
+    let s = csg::evaluate(&t).unwrap();
+    assert!(
+        (s.volume_mm3 - 4.0 * a96 * 14.0).abs() < 1e-6,
+        "four disjoint 96-gon prisms: {}",
+        s.volume_mm3
+    );
+    // unsuppress: exact return, face map bit-identical
+    t.set_suppressed(FeatureId(5), false).unwrap();
+    let back = csg::evaluate(&t).unwrap();
+    let now: Vec<(String, [u64; 3])> = back
+        .faces
+        .iter()
+        .map(|f| (f.key.clone(), f.centroid.map(f64::to_bits)))
+        .collect();
+    assert_eq!(
+        snap, now,
+        "unsuppress restores the patterned face map exactly"
+    );
+
+    // the lattice is consumed by a live feature: suppression refused by name
+    let e = t
+        .set_suppressed(FeatureId(3), true)
+        .expect_err("live consumer");
+    assert!(e.contains("lattice") && e.contains("bores"), "{e}");
+
+    // reorder guards: the lattice cannot jump its own operand...
+    let e = t
+        .move_to(FeatureId(3), 0)
+        .expect_err("operand would follow");
+    assert!(e.contains("operand"), "{e}");
+    // ...nor can the moved lattice's consumer jump ahead of it
+    let e = t
+        .move_to(FeatureId(4), 4)
+        .expect_err("consumer would precede");
+    assert!(e.contains("live consumer"), "{e}");
+    // a legal no-op reorder (plate stays first) keeps everything
+    // evaluated and identity-equal (M8 position space excludes the moved
+    // feature and the shipped guard refuses insert-at-consumer-index —
+    // pinned in m8_gates, not re-litigated here)
+    t.move_to(FeatureId(1), 0).unwrap();
+    let still = csg::evaluate(&t).unwrap();
+    let now2: Vec<(String, [u64; 3])> = still
+        .faces
+        .iter()
+        .map(|f| (f.key.clone(), f.centroid.map(f64::to_bits)))
+        .collect();
+    assert_eq!(snap, now2, "no-op reorder is identity");
+}
+
+/// D (honesty): a patterned feature with FM-1 walls stays FM-1 per
+/// instance — the ellipse wall has no analytic Surface family, so each
+/// lattice copy contributes its own UNMATCHED triangle component rather
+/// than a faked `wall:` key (docs/NAMING.md, ellipse/spline note).
+#[test]
+fn gate_patterned_ellipse_walls_stay_unmatched_not_faked() {
+    use physcad::sketch::{Constraint, Entity, Sketch};
+    let mut sk = Sketch::new("ell");
+    sk.add_entity("c", Entity::Point { x: 0.0, y: 0.0 })
+        .unwrap();
+    sk.add_entity("m", Entity::Point { x: 4.0, y: 0.0 })
+        .unwrap();
+    sk.add_entity(
+        "e",
+        Entity::Ellipse {
+            center: 0,
+            major: 1,
+            semi_minor: 3.0,
+        },
+    )
+    .unwrap();
+    sk.add_constraint(
+        "fc",
+        Constraint::Fix {
+            p: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+    )
+    .unwrap();
+    sk.add_constraint(
+        "fm",
+        Constraint::Fix {
+            p: 1,
+            x: 4.0,
+            y: 0.0,
+        },
+    )
+    .unwrap();
+
+    let mut t = Timeline::default();
+    let peg = t
+        .push(
+            "peg",
+            GeoNode::Extrude {
+                sketch: "ell".into(),
+                height: 4.0,
+                offset: 0.0,
+                profile_segs: 0,
+            },
+        )
+        .unwrap();
+    t.push(
+        "row",
+        GeoNode::RectPattern {
+            node: peg,
+            nx: 2,
+            ny: 1,
+            ux: 12.0,
+            uy: 0.0,
+            uz: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            vz: 0.0,
+        },
+    )
+    .unwrap();
+    let s = csg::evaluate_with(&t, std::slice::from_ref(&sk)).expect("ellipse row must build");
+    let unmatched: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.key.contains("unmatched"))
+        .collect();
+    assert_eq!(
+        unmatched.len(),
+        2,
+        "one unmatched wall band per instance: {:?}",
+        s.faces.iter().map(|f| &f.key).collect::<Vec<_>>()
+    );
+    assert!(
+        !s.faces.iter().any(|f| f.key.contains("wall:")),
+        "no analytic wall family may be faked for the ellipse"
+    );
+    // caps ARE named (planes) and both instances' caps share them
+    assert!(s.faces.iter().any(|f| f.key.starts_with("F1:cap:top")));
 }

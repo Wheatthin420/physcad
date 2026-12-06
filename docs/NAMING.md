@@ -114,6 +114,46 @@ stays put down to its triangle count).
   fillet/chamfer faces (no such features exist yet — when they do, they
   publish their own analytic surfaces: cone-sphere blend families).
 
+## M10: patterned and mirrored features (determinism, and what stays honest)
+
+Mirror (M10-B) and the two pattern lattices (M10-C) mint **no new name
+sources**: they transform the operand's declaring records analytically
+(`Surface::reflect` / `Surface::rotate` / `Surface::translate`) and
+merge them. The mirror/pattern feature itself publishes no keys — every
+mirrored wall and every lattice instance answers to the ORIGINAL
+declaring feature (bore walls across a 2x2 grid are all `F2:wall:cyl`),
+and the instance list is the existing FM-2 mechanism: one logical key,
+mesh-connected components enumerated `#0..` by total-ordered centroid.
+Same file + same binary => identical key set, bit-identical centroids
+across rebuilds (gated by
+`gate_patterned_face_records_are_bit_deterministic_across_rebuilds`).
+
+Determinism points pinned by the M10 gates:
+
+- Component indices follow total-ordered centroids, so lattice and
+  mirror instances keep stable enumeration while they stay separable.
+  Editing an offset so two instances cross SWAPS component indices —
+  the base identity (feature + tag) survives, exactly the FM-2
+  contract; split-stable instance references remain deferred with the
+  editor milestone.
+- Coincident duplicate records (a 180-deg copy of a centrosymmetric
+  bar in a 4 x 90-deg circular pattern) tie-break by table order, FM-3
+  as always; the lattice volume is the overlap-correct UNION, never
+  the sum (`gate_circpattern_overlap_unions_exactly_not_sums`).
+- Rotated/reflected records compare by DISTANCE, not struct equality:
+  a 90-deg quaternion leaves a ~2e-16 residue in the "zero" component,
+  and `canon_plane`'s sign rule is lexicographic, so the residue can
+  survive canonicalization. `MATCH_EPS` (1e-7 mm) dwarfs it; what the
+  gates pin as exact is the volume/centroid math, not field equality.
+- Patterned ellipse/spline walls stay FM-1: a copy of an unbindable
+  wall is still unbindable — those triangles collect under
+  `F0:unmatched` (one component per instance, gated in
+  `gate_patterned_ellipse_walls_stay_unmatched_not_faked`). We never
+  mint fake analytic records for surface families we do not have.
+- Construction planes/axes (`CPlane`/`CAxis`) are timeline features
+  with ids and consumer guards, but declare no faces: naming is
+  untouched by them except through mirror/pattern records.
+
 ## What is NOT heuristic
 
 - Identity storage: ids and tags are typed data in the timeline.
