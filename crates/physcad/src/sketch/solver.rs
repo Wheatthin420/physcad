@@ -367,6 +367,14 @@ fn eval_term<S: Scalar>(c: &Constraint, s: &[S]) -> Vec<S> {
                 s[3] * S::from(2.0) - s[1] - s[5],
             ]
         }
+        Constraint::AlignedH { .. } => {
+            // slots: a (2) b (2); share y
+            vec![s[1] - s[3]]
+        }
+        Constraint::AlignedV { .. } => {
+            // slots: a (2) b (2); share x
+            vec![s[0] - s[2]]
+        }
     }
 }
 

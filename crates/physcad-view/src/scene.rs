@@ -20,6 +20,8 @@ pub const SKETCH_MODEL_SRC: &str = include_str!("../../../examples/sketch-bracke
 pub const SKETCH_MODEL_NAME: &str = "examples/sketch-bracket.pcm";
 pub const M5_MODEL_SRC: &str = include_str!("../../../examples/sketch-plate.pcm");
 pub const M5_MODEL_NAME: &str = "examples/sketch-plate.pcm";
+pub const M9_MODEL_SRC: &str = include_str!("../../../examples/m9-sketch.pcm");
+pub const M9_MODEL_NAME: &str = "examples/m9-sketch.pcm";
 
 #[derive(Clone, Debug)]
 pub struct SceneItem {
@@ -234,6 +236,118 @@ pub fn sketch_demo_scene() -> Result<Vec<SceneItem>, String> {
             } else {
                 "sketch curve".to_string()
             },
+            mesh,
+            translation: Vec3::ZERO,
+            scale: 1.0,
+            color,
+            info: if items.is_empty() {
+                info.clone()
+            } else {
+                String::new()
+            },
+        });
+    }
+    Ok(items)
+}
+
+/// Dashed flat ribbon: alternating dash/gap runs along the polyline,
+/// one mesh (disconnected islands) — the construction-geometry cue.
+fn dashed_ribbon(points: &[Vec3], hw: f32, lift: f32, dash: f32, gap: f32, out: &mut Mesh) {
+    let mut run: Vec<Vec3> = Vec::new();
+    let mut carried = 0.0f32;
+    let mut drawing = true;
+    for seg in points.windows(2) {
+        let (mut a, b) = (seg[0], seg[1]);
+        let mut left = (b - a).length();
+        while left > 1e-9 {
+            let room = if drawing {
+                dash - carried
+            } else {
+                gap - carried
+            };
+            let take = room.min(left);
+            let b2 = a + (b - a) * (take / left);
+            if drawing {
+                if run.is_empty() {
+                    run.push(a);
+                }
+                run.push(b2);
+            }
+            carried += take;
+            left -= take;
+            a = b2;
+            if carried >= (if drawing { dash } else { gap }) - 1e-6 {
+                if drawing && run.len() >= 2 {
+                    ribbon_mesh(&run, hw, lift, out);
+                }
+                run.clear();
+                drawing = !drawing;
+                carried = 0.0;
+            }
+        }
+    }
+    if drawing && run.len() >= 2 {
+        ribbon_mesh(&run, hw, lift, out);
+    }
+}
+
+/// M9: the all-entity-kinds demo: rect/ellipse/spline/polygon + cline
+/// construction geometry and the full M9 constraint set solved from the
+/// file, with construction entities rendered DASHED (the missing visual
+/// cue the FEATURE-PARITY Construction row used to defer).
+pub fn m9_sketch_scene() -> Result<Vec<SceneItem>, String> {
+    let model = parse_model(M9_MODEL_SRC, M9_MODEL_NAME).map_err(|e| e.to_string())?;
+    let sk = model
+        .sketches
+        .first()
+        .ok_or("M9 demo file declares no sketch")?;
+    let (solved, rep) = solve(sk);
+    if rep.status != SolveStatus::Solved {
+        return Err(format!("M9 demo sketch must solve: {rep}"));
+    }
+    let scale = 0.03f32; // 110 mm -> ~3.3 scene units
+    let polylines = solved.polylines(0.02);
+    let pts: Vec<[f64; 2]> = polylines.iter().flat_map(|p| p.iter().copied()).collect();
+    let minx = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let maxx = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+    let miny = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let maxy = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    let (cx, cy) = ((minx + maxx) / 2.0, (miny + maxy) / 2.0);
+    let world = |p: [f64; 2]| {
+        Vec3::new(
+            ((p[0] - cx) * scale as f64) as f32,
+            0.0,
+            (-(p[1] - cy) * scale as f64) as f32,
+        )
+    };
+    let lift = 0.01f32;
+    let info = format!(
+        "max|res| {:.3e} | rank {}/{} | dof {} | {} iters",
+        rep.max_residual, rep.rank, rep.n_params, rep.dof, rep.iterations
+    );
+    let mut items = Vec::new();
+    for (i, pl) in polylines.iter().enumerate() {
+        let mut mesh = Mesh::new();
+        let kind = physcad::sketch::entity_kind(&solved.entities[i].1);
+        let (color, is_point, dashed) = match kind {
+            "point" => ([0.80, 0.20, 0.20], true, false),
+            "construction" => ([0.85, 0.55, 0.15], false, true),
+            "ellipse" => ([0.25, 0.55, 0.30], false, false),
+            "spline" => ([0.45, 0.25, 0.65], false, false),
+            _ => ([0.10, 0.30, 0.45], false, false),
+        };
+        if is_point {
+            dot_mesh(world(pl[0]), 0.055, lift, &mut mesh);
+        } else {
+            let wpts: Vec<Vec3> = pl.iter().map(|p| world(*p)).collect();
+            if dashed {
+                dashed_ribbon(&wpts, 0.040, lift, 0.16, 0.10, &mut mesh);
+            } else {
+                ribbon_mesh(&wpts, 0.040, lift, &mut mesh);
+            }
+        }
+        items.push(SceneItem {
+            name: format!("sketch {kind}"),
             mesh,
             translation: Vec3::ZERO,
             scale: 1.0,

@@ -1,0 +1,93 @@
+# M9 demo — every new sketch entity kind and the M9 constraint set in
+# one solved sketch. Units mm. Initial coordinates are deliberately
+# sloppy; the LM solver pulls everything exact. Expect: dof 0, no
+# redundant constraints. This is what crates/physcad-view/tests/
+# m9_capture.rs renders headless (docs/m9-sketch.png).
+
+m = newsketch()
+
+# --- rect() sugar: polygon entity, two diagonal corners anchored ---
+ra = point(m, -0.4, 0.3)
+rb = point(m, 60.1, 40.2)
+rq = rect(m, ra, rb)
+ra_f = fix(ra, 0, 0)
+rb_f = fix(rb, 60, 40)
+
+# --- construction centerline: dashed in the viewer, never a boundary ---
+cl0 = point(m, -0.2, 49.8)
+cl1 = point(m, 100.3, 50.1)
+cl = cline(m, cl0, cl1)
+cl0_f = fix(cl0, -5, 50)
+cl1_f = fix(cl1, 105, 50)
+
+# --- ellipse: center rides the centerline, major axis horizontal ---
+ec = point(m, 68.7, 47.9)
+em = point(m, 91.2, 46.3)
+el = ellipse(m, ec, em, 9.4)
+ec_on = oncurve(ec, cl)
+ec_x = distance(ec, cl0, 73.7)
+cm = line(m, ec, em)
+cm_h = horizontal(cm)
+cm_d = distance(ec, em, 25)
+el_b = radius(el, 12)
+
+# --- spline through a symmetric pair; the mirror axis is a cline ---
+sp1 = point(m, 8.1, 9.7)
+sp2 = point(m, 27.4, 21.8)
+sp3 = point(m, 33.9, 22.4)
+sp4 = point(m, 52.2, 10.3)
+spl = spline(m, sp1, sp2, sp3, sp4)
+sp1_f = fix(sp1, 10, 10)
+sp4_f = fix(sp4, 50, 10)
+vm0 = point(m, 29.8, 7.1)
+vm1 = point(m, 30.4, 27.9)
+vm = cline(m, vm0, vm1)
+vm0_f = fix(vm0, 30, 8)
+vm1_f = fix(vm1, 30, 28)
+pc = point(m, 29.6, 20.2)
+cir = circle(m, pc, 7.7)
+pc_f = fix(pc, 30, 20)
+c_r = radius(cir, 8)
+sm = symmetric(sp2, sp3, vm)
+sp2_on = oncurve(sp2, cir)
+d12 = distance(sp1, sp2, 15)
+
+# --- equal-spacing triple on the right ---
+e1 = point(m, 70.2, 5.1)
+e2 = point(m, 85.4, 4.6)
+e3 = point(m, 100.1, 5.3)
+es = equal_spacing(e1, e2, e3)
+e1_f = fix(e1, 70, 5)
+e3_f = fix(e3, 100, 5)
+lnA = line(m, e1, e3)
+
+# --- parallel + perpendicular off the spacing baseline ---
+g1 = point(m, 98.2, 14.8)
+g2 = point(m, 103.9, 15.4)
+g3 = point(m, 97.1, 19.6)
+g1_f = fix(g1, 98, 15)
+lnB = line(m, g1, g2)
+lnC = line(m, g1, g3)
+lnB_par = parallel(lnB, lnA)
+lnB_d = distance(g1, g2, 6)
+lnC_perp = perpendicular(lnC, lnA)
+lnC_d = distance(g1, g3, 5)
+
+# --- concentric pair ---
+kc = point(m, 84.8, 25.1)
+kc2 = point(m, 85.3, 25.9)
+k1 = circle(m, kc, 4.2)
+k2 = circle(m, kc2, 11.9)
+kc_f = fix(kc, 85, 25)
+conc = concentric(k1, k2)
+k1_r = radius(k1, 4)
+k2_r = radius(k2, 9)
+
+# --- plain arc for the corner (pre-M9 kind, rounds out the palette) ---
+ac = point(m, 50.2, 29.7)
+as = point(m, 60.4, 29.8)
+ae = point(m, 49.9, 39.6)
+qa = arc(m, ac, as, ae)
+ac_f = fix(ac, 50, 30)
+as_f = fix(as, 60, 30)
+ae_f = fix(ae, 50, 40)

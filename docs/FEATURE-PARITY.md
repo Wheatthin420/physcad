@@ -117,8 +117,8 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Project Silhouette | MISSING |  | - |
 | Slice | MISSING |  | - |
 | Dimensions | PARTIAL |  | Distance/Angle/Radius constraints ARE the driving dims; no driven (reference) dims, no formulas in a dimension |
-| Constraints | DONE |  | all 14 target names covered: ours 10 (Coincident, Distance, Angle, Horizontal, Vertical, Radius, Tangent x3, Fix) + M9 7 (parallel, perpendicular, equal, concentric, on-curve, symmetric, equal_spacing) — own LM solver, dual-number exact Jacobians; m9_gates.rs closed-form gates (max\|res\| ≤ 3.9e-13, dof as designed). Fully-constrained-green UI is a later GUI rung |
-| Construction and centerlines | PARTIAL |  | M9: cline entities are excluded from region boundaries by construction and are legal revolve axes (m9_gates cline-revolve exact annulus); dashed viewer render + diameter dimensions pending |
+| Constraints | DONE |  | all 14 target names covered: ours 10 (Coincident, Distance, Angle, Horizontal, Vertical, Radius, Tangent x3, Fix) + M9 7 (parallel, perpendicular, equal, concentric, on-curve, symmetric, equal_spacing; bonus aligned_h/aligned_v point alignment) — own LM solver, dual-number exact Jacobians; m9_gates.rs closed-form gates (max\|res\| ≤ 3.9e-13, dof as designed). Fully-constrained-green UI is a later GUI rung |
+| Construction and centerlines | PARTIAL |  | M9: cline entities are excluded from region boundaries by construction and are legal revolve axes (m9_gates cline-revolve exact annulus); dashed viewer render shipped (m9_capture.rs amber scanline run-count probe, docs/m9-sketch.png); diameter dimensions pending |
 | Grid Snap | MISSING |  | - |
 | Sketch on any face | MISSING |  | - |
 | Clean Up Vectors | MISSING |  | - |

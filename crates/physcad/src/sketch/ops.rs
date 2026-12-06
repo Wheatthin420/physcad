@@ -116,6 +116,7 @@ fn constraints_on(sk: &Sketch, i: usize) -> Vec<String> {
             Constraint::OnEllipse { p, ellipse } => p == i || ellipse == i,
             Constraint::Symmetric { a, b, axis } => a == i || b == i || axis == i,
             Constraint::EqualSpacing { a, b, c } => a == i || b == i || c == i,
+            Constraint::AlignedH { a, b } | Constraint::AlignedV { a, b } => a == i || b == i,
         };
         if hit {
             out.push(nc.name.clone());

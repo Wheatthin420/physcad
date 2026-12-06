@@ -193,6 +193,18 @@ pub enum Constraint {
         b: usize,
         c: usize,
     },
+    /// M9-C: two points sharing a y (AlignedH) or x (AlignedV) coordinate,
+    /// 1 eq each. Grammar verbs aligned_h/aligned_v; also emitted by
+    /// rect() against its hidden corners, which '$'-unreferenceable users
+    /// could never constrain themselves.
+    AlignedH {
+        a: usize,
+        b: usize,
+    },
+    AlignedV {
+        a: usize,
+        b: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -432,6 +444,10 @@ impl Sketch {
                 need(*b, "point b", PT)?;
                 need(*c, "point c", PT)?;
             }
+            Constraint::AlignedH { a, b } | Constraint::AlignedV { a, b } => {
+                need(*a, "point a", PT)?;
+                need(*b, "point b", PT)?;
+            }
         }
         self.constraints.push(NamedConstraint {
             name: name.to_string(),
@@ -654,6 +670,10 @@ impl Sketch {
                 point(*a, &mut v);
                 point(*b, &mut v);
                 point(*c, &mut v);
+            }
+            Constraint::AlignedH { a, b } | Constraint::AlignedV { a, b } => {
+                point(*a, &mut v);
+                point(*b, &mut v);
             }
         }
         v

@@ -860,3 +860,54 @@ fn gate_ops_emitter_roundtrip() {
         .expect("fillet arc survives as l1_fillet");
     assert_eq!(physcad::sketch::entity_kind(&solved.entities[fi].1), "arc");
 }
+
+// ------------------------------------------------- M9-D: rect self-anchor
+
+#[test]
+fn rect_pins_its_hidden_corners_leaving_no_free_dof() {
+    // rect() sugar owns its hidden corners: two anchored diagonal points
+    // must fully constrain the quad, even though '$' names are not
+    // referenceable in .pcm grammar.
+    let src = "s = newsketch()\n\
+               a = point(s, -0.3, 0.4)\n\
+               b = point(s, 60.2, 39.7)\n\
+               rq = rect(s, a, b)\n\
+               af = fix(a, 0, 0)\n\
+               bf = fix(b, 60, 40)\n";
+    let m = parse_model(src, "m9.pcm").expect("parse");
+    let sk = m.sketches.first().unwrap();
+    let (solved, rep) = solver::solve(sk);
+    report_case("rect-self", &rep);
+    assert_eq!(rep.status, solver::SolveStatus::Solved, "{rep}");
+    assert_eq!(rep.dof, 0, "rect must self-constrain: {rep}");
+    assert!(rep.redundant.is_empty(), "{:?}", rep.redundant);
+    let c0 = solved.point(solved.entity_index("rq$c0").expect("corner 0"));
+    let c2 = solved.point(solved.entity_index("rq$c2").expect("corner 2"));
+    assert!(
+        (c0[0] - 60.0).abs() < 1e-9 && c0[1].abs() < 1e-9,
+        "c0 {c0:?}"
+    );
+    assert!(
+        c2[0].abs() < 1e-9 && (c2[1] - 40.0).abs() < 1e-9,
+        "c2 {c2:?}"
+    );
+    // aligned_h/aligned_v are first-class grammar verbs too
+    let src2 = "s = newsketch()\n\
+                p = point(s, 4.1, 9.6)\n\
+                q = point(s, 17.2, 3.3)\n\
+                ah = aligned_h(p, q)\n\
+                pf = fix(p, 5, 8)\n\
+                qx = fix(q, 12, 8)\n";
+    let (sk2, rep2) = solve_src(src2, "aligned-grammar");
+    assert_eq!(rep2.dof, 0);
+    let q = sk2.point(sk2.entity_index("q").unwrap());
+    assert!((q[1] - 8.0).abs() < 1e-9, "aligned_h pulled q: {q:?}");
+    // kind guard: alignment is point-to-point
+    let bad = "s = newsketch()\n\
+               p = point(s, 1, 1)\n\
+               q = point(s, 9, 2)\n\
+               l = line(s, p, q)\n\
+               ah = aligned_h(p, l)\n";
+    let err = parse_model(bad, "bad.pcm").unwrap_err();
+    assert!(err.msg.contains("must be point"), "{err:?}");
+}

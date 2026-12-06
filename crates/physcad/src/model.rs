@@ -192,6 +192,8 @@ fn is_sketch_call(call: &str) -> bool {
             | "oncurve"
             | "symmetric"
             | "equal_spacing"
+            | "aligned_h"
+            | "aligned_v"
     )
 }
 
@@ -407,6 +409,7 @@ fn apply_sketch_call(
             let [ax, ay] = sketches[ski].point(ia);
             let [bx, by] = sketches[ski].point(ib);
             let mut pts = vec![ia];
+            let mut hidden: Vec<usize> = Vec::new();
             for (k, (x, y)) in [(bx, ay), (bx, by), (ax, by)].into_iter().enumerate() {
                 if k == 1 {
                     pts.push(ib); // the second declared corner
@@ -421,11 +424,44 @@ fn apply_sketch_call(
                     .map_err(|e| err(1, e.to_string()))?;
                 ent_names.insert(cn, (ski, ci));
                 pts.push(ci);
+                hidden.push(ci);
             }
             let idx = sketches[ski]
                 .add_entity(name, Entity::Polygon { pts })
                 .map_err(|e| err(1, e.to_string()))?;
             ent_names.insert(name.to_string(), (ski, idx));
+            // hidden corners are '$'-unreferenceable by the user, so the
+            // sugar itself pins them axis-aligned to the declared pair:
+            // a rect is a rect even under solving, with no free DOF left
+            // dangling on entities nobody can name.
+            let [c0, c2] = [hidden[0], hidden[1]];
+            for (k, c) in [
+                Constraint::AlignedH { a: ia, b: c0 },
+                Constraint::AlignedV { a: ib, b: c0 },
+                Constraint::AlignedV { a: ia, b: c2 },
+                Constraint::AlignedH { a: ib, b: c2 },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                sketches[ski]
+                    .add_constraint(&format!("{name}$a{k}"), c)
+                    .map_err(|e| err(1, e.to_string()))?;
+            }
+        }
+        "aligned_h" | "aligned_v" => {
+            argc(2)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            let c = if call == "aligned_h" {
+                Constraint::AlignedH { a: ia, b: ib }
+            } else {
+                Constraint::AlignedV { a: ia, b: ib }
+            };
+            sketches[sa]
+                .add_constraint(name, c)
+                .map_err(|e| err(1, e.to_string()))?;
         }
         "cline" => {
             argc(3)?;
@@ -1282,6 +1318,8 @@ pub fn sketch_pcm(sk: &Sketch) -> String {
             Constraint::EqualSpacing { a, b, c } => {
                 format!("equal_spacing({}, {}, {})", en(*a), en(*b), en(*c))
             }
+            Constraint::AlignedH { a, b } => format!("aligned_h({}, {})", en(*a), en(*b)),
+            Constraint::AlignedV { a, b } => format!("aligned_v({}, {})", en(*a), en(*b)),
         };
         out.push_str(&format!("{} = {call}\n", nc.name));
     }

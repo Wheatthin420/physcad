@@ -117,10 +117,12 @@ to two edges + quarter arc; 17 eqs / 17 params -> dof 0, max|res| 5.7e-14).
                                      # corners; the other two corners are added
                                      # as internal points named `rq$c0`/`rq$c2`
                                      # ('$' is not an identifier char, so user
-                                     # name collisions are impossible; the
-                                     # internal corners are free points — they
-                                     # stay rectangular only as long as nothing
-                                     # drags the declared corners)
+                                     # name collisions are impossible). The
+                                     # sugar also emits hidden alignment
+                                     # constraints pinning those corners to the
+                                     # declared pair: fix the two diagonal
+                                     # corners and the rect is fully constrained
+                                     # (dof 0) — it can never stop being a rect.
     cl = cline(sk, P1, P2)           # construction line / centerline: never
                                      # part of a region boundary, drawn dashed,
                                      # and accepted as a revolve axis
@@ -140,6 +142,9 @@ triangle group); polygon edges name one plane wall each (`wall:NAME#k`).
                                      # (line vs circle) are rejected
     cn = concentric(C1, C2)          # centers coincide, 2 eqs; circle/arc/
                                      # ellipse operands
+    ah = aligned_h(P1, P2)           # share a y coordinate, 1 eq (point-to-
+    av = aligned_v(P1, P2)           # point); also the hidden mechanism rect()
+                                     # uses to pin its '$'-named corners
     oc = oncurve(P, CURVE)           # point on line/cline/circle/arc/
                                      # ellipse, 1 eq. Arc: the carrier
                                      # circle (v1: not the angular span).
