@@ -36,6 +36,18 @@
 //!           node — carried as data);
 //! UNSOLVED= Outcome::Unsolved (placement NOT written back) — also the
 //!           honest idle word for movers before the first Solve press.
+//!
+//! M12b adds the pose editor: pick a placement row -> six numeric
+//! fields (x,y,z mm; rx,ry,rz degrees) prefilled from the WRITTEN pose;
+//! Apply writes the six fields back as a `placed()` node through the
+//! EXISTING timeline edit primitive `Timeline::set_op` (the same
+//! primitive `push_pull` and the solver's own write-back use — one
+//! mutation path, no viewer-side model surgery) and AUTO RE-SOLVES
+//! through the unchanged Solve verb, riding the gated M11c-D re-solve
+//! seam (exact-number tracking; an UNSOLVED solve never writes solver
+//! placements back; WARN rows carry the engine's verbatim lines).
+//! Cancel is a pure no-op on the model (gated). Drag UX and
+//! expression input stay resisted.
 
 use std::path::PathBuf;
 
@@ -182,6 +194,12 @@ pub struct AssemblyApp {
     /// sha256 hex of last_solve_text (the CLI-verdict anchor)
     pub last_sha: Option<String>,
     last_js: Option<JointSolve>,
+    /// M12b: pose editor — the picked placement component and its six
+    /// fields in `placed()` node units (mm, degrees). Apply writes
+    /// through the existing timeline edit primitive (`set_op`) and
+    /// auto re-solves; Cancel leaves the model untouched.
+    pub edit_target: Option<FeatureId>,
+    pub edit_pose: [f64; 6],
 }
 
 /// Root assembly parts, id-sorted — the same component order the BOM
@@ -220,6 +238,18 @@ fn placement_marker(m: &Model, id: FeatureId) -> String {
     }
 }
 
+/// The body operand of a placement node (None for non-placements) —
+/// the pose editor keeps the body and rewrites only the six pose
+/// parameters through `set_op`.
+fn placement_body(m: &Model, id: FeatureId) -> Option<FeatureId> {
+    match &m.graph.feature(id).map(|f| f.op.clone()) {
+        Some(GeoNode::Component { body, .. })
+        | Some(GeoNode::RotComponent { body, .. })
+        | Some(GeoNode::Placed { body, .. }) => Some(*body),
+        _ => None,
+    }
+}
+
 impl AssemblyApp {
     pub fn new(model: Model, source: PathBuf) -> Result<Self, String> {
         let mut app = Self {
@@ -242,6 +272,8 @@ impl AssemblyApp {
             last_solve_text: None,
             last_sha: None,
             last_js: None,
+            edit_target: None,
+            edit_pose: [0.0; 6],
         };
         app.rebuild_rows();
         app.rebuild_scene()?;
@@ -565,6 +597,111 @@ impl AssemblyApp {
         }
     }
 
+    // ---- M12b: the pose editor --------------------------------------
+
+    /// Prefill the six fields from the node's WRITTEN pose without
+    /// touching the status line. A `placed` node's fields are its own
+    /// parameters (bit-exact round trip); `component`/`rotcomponent`
+    /// lift through `joint::written_pose` (radians -> degrees).
+    fn prefill_pose(&mut self, id: FeatureId) -> Result<(), String> {
+        let p = match &self.model.graph.feature(id).map(|f| f.op.clone()) {
+            Some(GeoNode::Placed {
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+                ..
+            }) => [*x, *y, *z, *rx, *ry, *rz],
+            _ => {
+                let w = joint::written_pose(&self.model.graph, id).ok_or_else(|| {
+                    format!("A{} is not a placement node — no pose to edit", id.0)
+                })?;
+                [
+                    w[0],
+                    w[1],
+                    w[2],
+                    w[3].to_degrees(),
+                    w[4].to_degrees(),
+                    w[5].to_degrees(),
+                ]
+            }
+        };
+        self.edit_target = Some(id);
+        self.edit_pose = p;
+        Ok(())
+    }
+
+    /// The list row opens the editor: six fields prefilled from the
+    /// written pose, in `placed()` node units (mm, degrees).
+    pub fn open_pose_editor(&mut self, id: FeatureId) -> Result<(), String> {
+        self.prefill_pose(id)?;
+        self.set_status(format!("pose editor open on A{} (mm, deg)", id.0), false);
+        Ok(())
+    }
+
+    /// Field write: k in 0..=5 is x, y, z (mm), rx, ry, rz (deg).
+    pub fn set_pose_field(&mut self, k: usize, v: f64) -> Result<(), String> {
+        if self.edit_target.is_none() {
+            return Err("pose editor is not open".to_string());
+        }
+        if k > 5 {
+            return Err("pose field index must be 0..=5 (x y z rx ry rz)".to_string());
+        }
+        if !v.is_finite() {
+            return Err(format!("pose field {k} must be a finite number, got {v}"));
+        }
+        self.edit_pose[k] = v;
+        Ok(())
+    }
+
+    /// Cancel: the editor closes, the model is NOT touched (gated:
+    /// cancel_pose_edit_leaves_the_model_untouched).
+    pub fn cancel_pose_edit(&mut self) {
+        if self.edit_target.take().is_some() {
+            self.edit_pose = [0.0; 6];
+            self.set_status("pose edit cancelled \u{2014} model untouched", false);
+        }
+    }
+
+    /// Apply: write the six fields as a `placed()` node through the
+    /// EXISTING timeline edit primitive `Timeline::set_op` — the same
+    /// primitive `push_pull` and `joint::solve_joints`' write-back use
+    /// (one-path law: no viewer-side mutation) — then auto re-solve
+    /// through the same `solve()` verb the Solve button runs (M12b B:
+    /// riding the gated M11c-D re-solve seam; an UNSOLVED solve never
+    /// writes solver placements back, the engine law mirrored here).
+    /// A rejected write leaves the model untouched; on success the
+    /// fields re-prefill from the settled written pose.
+    pub fn apply_pose_edit(&mut self) -> Result<(), String> {
+        let id = self
+            .edit_target
+            .ok_or_else(|| "pose editor is not open".to_string())?;
+        let body = placement_body(&self.model, id)
+            .ok_or_else(|| format!("A{} is not a placement node — no pose to edit", id.0))?;
+        let [x, y, z, rx, ry, rz] = self.edit_pose;
+        // set_op validates operands BEFORE mutating: Err leaves the
+        // model byte-identical (gated).
+        self.model.graph.set_op(
+            id,
+            GeoNode::Placed {
+                body,
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            },
+        )?;
+        self.solve(); // auto re-solve: the existing Solve verb, unchanged
+        if self.edit_target == Some(id) {
+            let _ = self.prefill_pose(id); // fields show the settled pose
+        }
+        Ok(())
+    }
+
     /// Final viewport color for scene item `idx` (selection highlight:
     /// the picked component mixes 50% toward white).
     pub fn item_color(&self, idx: usize) -> [f32; 3] {
@@ -702,6 +839,65 @@ impl eframe::App for AssemblyApp {
                             }
                         }
                     });
+                // M12b: the pose editor follows the pick — a placement
+                // row opens six fields prefilled from the written pose;
+                // picking anything else (or clearing) closes it.
+                let want = self
+                    .selected
+                    .filter(|id| placement_body(&self.model, *id).is_some());
+                if want != self.edit_target {
+                    if let Some(id) = want {
+                        let _ = self.prefill_pose(id);
+                    } else {
+                        self.edit_target = None;
+                    }
+                }
+                if let Some(id) = self.edit_target {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("POSE A{} (mm, deg)", id.0))
+                            .strong()
+                            .color(egui::Color32::from_rgb(190, 190, 200)),
+                    );
+                    let mut pose = self.edit_pose;
+                    let mut dirty = false;
+                    egui::Grid::new("pose_fields")
+                        .num_columns(2)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            for (k, label) in ["x", "y", "z", "rx", "ry", "rz"].iter().enumerate() {
+                                ui.label(egui::RichText::new(*label).monospace().small());
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut pose[k])
+                                            .speed(0.25)
+                                            .max_decimals(4),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                if k % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    if dirty {
+                        for (k, v) in pose.iter().enumerate() {
+                            let _ = self.set_pose_field(k, *v);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply pose").clicked()
+                            && let Err(e) = self.apply_pose_edit()
+                        {
+                            self.set_status(format!("pose apply failed: {e}"), true);
+                        }
+                        if ui.button("Cancel pose edit").clicked() {
+                            self.cancel_pose_edit();
+                        }
+                    });
+                }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     let rt = if self.status_err {
                         egui::RichText::new(&self.status)
