@@ -363,6 +363,14 @@ Rules:
   `physcad solve` after a parameter edit re-solves from the CURRENT
   placements (warm start): placements track driving edits with exact
   numbers, and re-solving an already-solved file is a fixed point.
+- M12c: the joint grammar's ENFORCEMENT POINT is shared. The arity
+  refusals and operand-kind guards above live in one function pair
+  (`joint_arg_sig` + `joint_admission` in model.rs); the file parser
+  delegates to it, and the assembly window's joint-creation offers
+  run the SAME checks (refusal strings verbatim on grayed kinds).
+  GUI creation writes the joint through the same `Timeline::push`
+  primitive the parser uses — a GUI-created model re-emits
+  byte-identically to the hand-authored joint file (gated).
 
 Readouts (see `physcad bom` / `physcad interference`):
 - component keys are `A{feature id}` — deterministic like face keys
