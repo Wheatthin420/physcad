@@ -287,6 +287,17 @@ struct Stage {
 }
 
 fn render_stage(items: &[physcad_view::scene::SceneItem], out: &str, w: u32, h: u32) -> Stage {
+    // llvmpipe is a SOFTWARE GPU and harness threads run the capture
+    // tests of this binary IN PARALLEL: with three concurrent render
+    // stages (M12c added stage 5) the full `-j3` suite SIGSEGVed
+    // inside the driver, twice, under host memory pressure (re-run
+    // of this binary alone passed). Process-wide lock: this binary
+    // keeps at most one wgpu device live at a time.
+    static GPU: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _gpu = GPU
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let camera = physcad::camera::OrbitCamera {
         target: glam::Vec3::new(0.0, 1.15, 0.0),
         distance: 10.5,
@@ -530,5 +541,137 @@ fn assembly_window_captures_stage4_edited_solved_pose() {
         (s4.bb["green"].1 as i64 - s2.bb["green"].1 as i64).abs() <= 2
             && (s4.bb["green"].3 as i64 - s2.bb["green"].3 as i64).abs() <= 2,
         "vertical silhouette unchanged (normal coordinate still pinned at y = 12)"
+    );
+}
+
+// ---- 8. stage 5 (M12c): joint created + solved ----------------------
+// The joint-creation face in pixels: pick the plate-top cplane and
+// the block-bottom cplane rows, pick blk as mover, Create (guards pass
+// -> Timeline::push + auto re-solve). The exact plane mate lands blk
+// bit-exactly at (30, 10, 0): the block DROPS its own height (10 mm),
+// the plate's pixels stay bit-identical (root x-span fit invariant),
+// and the settled silhouette rests ON the plate top (contact law).
+
+#[test]
+fn assembly_window_captures_stage5_joint_created_and_solved() {
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+    const BASE: &str = "\
+plate_body@1 = box(40, 10, 30)
+blk_body@2   = box(10, 10, 10)
+pl@5    = component(plate_body, 0, 0, 0)
+blk@6   = component(blk_body, 30, 20, 0)
+plt@9   = cplane(0, 5, 0, 0, 1, 0)
+blb@10  = cplane(0, -5, 0, 0, 1, 0)
+root@11 = assembly(pl, blk)
+";
+    let mk = || -> AssemblyApp {
+        let model = physcad::model::parse_model(BASE, "m12c-stage5.pcm").expect("parses");
+        AssemblyApp::new(model, "m12c-stage5.pcm".into()).expect("assembly window builds")
+    };
+
+    // reference face: solved verb with NO joints (blue/green palette,
+    // block WRITTEN at y 20: its whole silhouette sits above the
+    // plate's on screen)
+    let mut ref_app = mk();
+    ref_app.solve();
+    let out5r = format!("{tmp}/physcad-m12c-joint-ref.png");
+    let s5r = render_stage(&ref_app.scene, &out5r, 960, 540);
+    big(&s5r, "blue", 1200);
+    big(&s5r, "green", 1200);
+    assert!(
+        s5r.bb["green"].3 < s5r.bb["blue"].1,
+        "written block floats above the plate: green {:?} blue {:?}",
+        s5r.bb["green"],
+        s5r.bb["blue"]
+    );
+
+    // the M12c flow: New joint -> two CPLANE picks -> mover pick ->
+    // Create (guards admit coincident_plane for the cplane pair)
+    let mut app = mk();
+    app.begin_joint_creation();
+    app.pick_joint_operand(physcad::timeline::FeatureId(9))
+        .expect("plt");
+    app.pick_joint_operand(physcad::timeline::FeatureId(10))
+        .expect("blb");
+    app.pick_joint_operand(physcad::timeline::FeatureId(6))
+        .expect("blk");
+    let id = app
+        .create_joint(physcad::timeline::JointKind::CoincidentPlane)
+        .expect("guards pass -> create + auto re-solve");
+    assert_eq!(id, physcad::timeline::FeatureId(12));
+    assert!(
+        app.status.contains("joint created: J12 joint1")
+            && app.status.contains("all joints converged"),
+        "{}",
+        app.status
+    );
+    match &app
+        .model
+        .graph
+        .feature(physcad::timeline::FeatureId(6))
+        .unwrap()
+        .op
+    {
+        physcad::timeline::GeoNode::Placed {
+            x,
+            y,
+            z,
+            rx,
+            ry,
+            rz,
+            ..
+        } => assert_eq!(
+            [*x, *y, *z, *rx, *ry, *rz],
+            [30.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            "created plane mate solves bit-exact (30, 10, 0)"
+        ),
+        other => panic!("blk must be Placed after create+solve, got {other:?}"),
+    }
+
+    let out5 = format!("{tmp}/physcad-m12c-joint-created.png");
+    let s5 = render_stage(&app.scene, &out5, 960, 540);
+    for c in ["blue", "green"] {
+        big(&s5, c, 1200);
+    }
+    // the plate paints bit-identical (root x-span is the fit span in
+    // both faces -> same scale, same grounding)
+    assert_eq!(s5r.bb["blue"], s5.bb["blue"], "plate pixels identical");
+    // the block fell 10 mm straight down (the exact mate drop). At
+    // the m12a camera a world-y drop projects sub-unity (pitch +
+    // perspective): the probe-recorded law is 30..55 px of vertical
+    // descent, x drift <= 6 px (perspective only); the block's own
+    // screen height (~59 px) is NOT the ruler — the vertical
+    // projection factor differs from the silhouette extent
+    let dy = (s5.bb["green"].1 as f64) - (s5r.bb["green"].1 as f64);
+    let dyb = (s5.bb["green"].3 as f64) - (s5r.bb["green"].3 as f64);
+    let dx = ((s5.bb["green"].0 as i64) - (s5r.bb["green"].0 as i64)).abs();
+    eprintln!("stage5: green drop top {dy:.0} px bottom {dyb:.0} px, x drift {dx} px");
+    assert!(
+        (30.0..=55.0).contains(&dy) && (30.0..=55.0).contains(&dyb),
+        "block descends ~42 px (10 mm at this camera): {dy:.0}/{dyb:.0}"
+    );
+    assert!(
+        (dy - dyb).abs() <= 3.0,
+        "rigid descent, top and bottom agree"
+    );
+    assert!(
+        dx <= 6,
+        "no sideways slide (x drift {dx} px is perspective)"
+    );
+    // contact in pixels: the settled block rests ON the plate — its
+    // bottom dips below the plate's top edge and its top still pokes
+    // above it (block spans y 5..15 vs plate top at 5)
+    assert!(
+        s5.bb["green"].3 > s5.bb["blue"].1 && s5.bb["green"].1 < s5.bb["blue"].1,
+        "block bottom rests on the plate top: green {:?} blue {:?}",
+        s5.bb["green"],
+        s5.bb["blue"]
+    );
+    // and the face words: the created joint reads SOLVED/WARN (dof=3
+    // plane fill — the engine's line), never CARRIED/UNSOLVED
+    let words: Vec<&str> = app.joint_rows.iter().map(|r| r.word).collect();
+    assert!(
+        words.iter().all(|w| *w == "WARN"),
+        "created plane joint face words: {words:?}"
     );
 }
