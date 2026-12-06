@@ -24,6 +24,8 @@ pub const M9_MODEL_SRC: &str = include_str!("../../../examples/m9-sketch.pcm");
 pub const M9_MODEL_NAME: &str = "examples/m9-sketch.pcm";
 pub const M10_MODEL_SRC: &str = include_str!("../../../examples/m10-pattern.pcm");
 pub const M10_MODEL_NAME: &str = "examples/m10-pattern.pcm";
+pub const M11_MODEL_SRC: &str = include_str!("../../../examples/m11-assembly.pcm");
+pub const M11_MODEL_NAME: &str = "examples/m11-assembly.pcm";
 
 #[derive(Clone, Debug)]
 pub struct SceneItem {
@@ -392,6 +394,101 @@ pub fn m10_capture_scene() -> Result<(Vec<SceneItem>, physcad::csg::Solid), Stri
     let model = parse_model(M10_MODEL_SRC, M10_MODEL_NAME).map_err(|e| e.to_string())?;
     let (items, solid) = model_scene(&model)?;
     Ok((items, solid))
+}
+
+/// M11 render gate scene: the assembly file evaluated ONCE through
+/// `evaluate_dag_with` — each component drawn with its own color, plus
+/// the designed interference (kernel AND of pa x lb1, exact 2400 mm^3)
+/// rendered as an AMBER highlight box: the AND solid scaled 1.25x in
+/// x/z about its own centroid and lifted +3 mm, so the marker collar
+/// peeks out around the lug above the plate top instead of hiding
+/// inside the union. (The exaggeration is a render marker; the gate
+/// asserts the AND volume itself, not the marker's size.)
+pub fn m11_capture_scene() -> Result<(Vec<SceneItem>, physcad::csg::Solid), String> {
+    use physcad::timeline::FeatureId;
+    let model = parse_model(M11_MODEL_SRC, M11_MODEL_NAME).map_err(|e| e.to_string())?;
+    let ev = physcad::csg::evaluate_dag_with(&model.graph, &model.sketches)
+        .map_err(|e| e.0.to_string())?;
+    // shared fit: scale the whole assembly to 4 scene units max-span
+    let (mut lo, mut hi) = ([f32::MAX; 3], ([f32::MIN; 3]));
+    for p in &ev.root.mesh.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let span = (hi[0] - lo[0])
+        .max(hi[1] - lo[1])
+        .max(hi[2] - lo[2])
+        .max(1e-6);
+    let scale = 4.0 / span;
+    let t0 = Vec3::new(
+        -(lo[0] + hi[0]) * 0.5 * scale,
+        -lo[1] * scale,
+        -(lo[2] + hi[2]) * 0.5 * scale,
+    );
+    let item = |id: FeatureId, color: [f32; 3]| -> Result<SceneItem, String> {
+        let m = ev
+            .solids
+            .get(&id)
+            .ok_or_else(|| format!("component {id} not evaluated"))?;
+        let s = physcad::csg::solid_from_manifold(m);
+        let f = model.graph.feature(id).ok_or("missing feature")?;
+        Ok(SceneItem {
+            name: f.name.clone(),
+            mesh: s.mesh,
+            translation: t0,
+            scale,
+            color,
+            info: format!("A{} V {:.1} mm^3", id.0, s.volume_mm3),
+        })
+    };
+    let mut items = vec![
+        item(FeatureId(3), [0.30, 0.45, 0.80])?, // plate component (blue)
+        item(FeatureId(4), [0.80, 0.52, 0.25])?, // biting lug (copper)
+        item(FeatureId(5), [0.25, 0.70, 0.35])?, // touching lug (green)
+    ];
+    // interference marker: exact kernel AND of A3 x A4, then the
+    // documented highlight affine (1.25x in x/z about centroid, +3 mm y)
+    let and = ev
+        .solids
+        .get(&FeatureId(3))
+        .zip(ev.solids.get(&FeatureId(4)))
+        .map(|(a, b)| a.intersection(b))
+        .ok_or("components missing")?;
+    if and.volume() != 2400.0 {
+        return Err(format!(
+            "designed interference AND drifted: {:?}",
+            and.volume()
+        ));
+    }
+    // AND box is x[5,25] y[0,6] z[-10,10]: centroid (15, 3, 0).
+    // p' = S*p + (c - S*c) + (0, 3, 0): columns of the affine:
+    let m_and = {
+        let c = [15.0f64, 3.0, 0.0];
+        let s = [1.45f64, 1.0, 1.45];
+        let t = [
+            c[0] - s[0] * c[0],
+            c[1] - s[1] * c[1] + 3.0,
+            c[2] - s[2] * c[2],
+        ];
+        and.transform(&[
+            s[0], 0.0, 0.0, 0.0, s[1], 0.0, 0.0, 0.0, s[2], t[0], t[1], t[2],
+        ])
+    };
+    let marker = physcad::csg::solid_from_manifold(&m_and);
+    items.push(SceneItem {
+        name: "interference A3 x A4 (2400.000 mm^3)".to_string(),
+        mesh: marker.mesh,
+        translation: t0,
+        scale,
+        color: [0.95, 0.75, 0.10],
+        info: format!(
+            "AND V {:.3} mm^3 (marker scaled for visibility)",
+            marker.volume_mm3
+        ),
+    });
+    Ok((items, ev.root))
 }
 
 /// Rotate a model-space solid (sketch plane XY, thickness +z) into the
