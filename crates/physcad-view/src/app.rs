@@ -219,6 +219,8 @@ fn op_glyph(op: &physcad::timeline::GeoNode) -> &'static str {
         "Union" => "\u{222a}",     // ∪
         "Cut" => "\u{2216}",       // ∖
         "Intersect" => "\u{2229}", // ∩
+        "CPlane" => "\u{25eb}",    // ◫ (M10 construction plane)
+        "CAxis" => "\u{2195}",     // ↕ (M10 construction axis)
         _ => "\u{2022}",           // •
     }
 }

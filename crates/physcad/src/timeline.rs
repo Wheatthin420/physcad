@@ -108,6 +108,47 @@ pub enum GeoNode {
         a: FeatureId,
         b: FeatureId,
     },
+    /// M10-A: named construction geometry — an infinite plane, either
+    /// from a point + normal or as the vertical plane through a sketch
+    /// line/cline (sketch plane lifts to model z=0). A construction
+    /// feature carries identity (id, name, `@K` pin, suppression,
+    /// consumers) but no solid: it is never the root and never a
+    /// boolean operand; mirror/axis-using ops reference it by
+    /// `FeatureId`.
+    CPlane {
+        plane: PlaneDef,
+    },
+    /// M10-A: named construction geometry — an infinite axis: two model
+    /// points, or a sketch line/cline lifted into model space. Consumed
+    /// by rotation-lattice ops (M10-C).
+    CAxis {
+        axis: AxisDef,
+    },
+}
+
+/// How a `CPlane` is pinned. `SketchCline` resolves to the plane that
+/// contains the (solved) cline and the sketch normal — the 3D meaning of
+/// "mirror over this centerline" for sketch-plane geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaneDef {
+    PointNormal { p: [f64; 3], n: [f64; 3] },
+    SketchCline { sketch: String, cline: String },
+}
+
+/// How a `CAxis` is pinned; sketch cline endpoints lift to (x, y, 0).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AxisDef {
+    TwoPoints { a: [f64; 3], b: [f64; 3] },
+    SketchCline { sketch: String, cline: String },
+}
+
+impl GeoNode {
+    /// True for construction geometry (M10-A): carries references but no
+    /// solid — excluded from root selection and rejected as a boolean
+    /// or move operand.
+    pub fn is_construction(&self) -> bool {
+        matches!(self, GeoNode::CPlane { .. } | GeoNode::CAxis { .. })
+    }
 }
 
 /// A feature: identity, user-visible name, and the typed operation.
@@ -487,6 +528,11 @@ impl Timeline {
                     "F{fid} is a boolean; boolean faces inherit the tool's key — pull the tool"
                 ));
             }
+            CPlane { .. } | CAxis { .. } => {
+                return Err(format!(
+                    "F{fid} is construction geometry; it has no faces to push/pull"
+                ));
+            }
         }
         Ok(fid)
     }
@@ -504,19 +550,22 @@ impl Timeline {
         self.pos_of(id).map(|p| &self.features[p])
     }
 
-    /// The root solid is the LAST **live** feature (M8: suppressed
-    /// features are skipped; with nothing suppressed this is the M3
-    /// last-feature convention).
+    /// The root solid is the LAST **live solid** feature (M8: suppressed
+    /// features are skipped; M10-A: construction features are never
+    /// solids, so they never become the root; with nothing suppressed
+    /// this is the M3 last-feature convention).
     pub fn root(&self) -> Option<FeatureId> {
         self.features
             .iter()
             .rev()
-            .find(|f| !f.suppressed)
+            .find(|f| !f.suppressed && !f.op.is_construction())
             .map(|f| f.id)
     }
 
     pub fn root_pos(&self) -> Option<usize> {
-        self.features.iter().rposition(|f| !f.suppressed)
+        self.features
+            .iter()
+            .rposition(|f| !f.suppressed && !f.op.is_construction())
     }
 
     fn operands(op: &GeoNode) -> Vec<FeatureId> {
@@ -664,5 +713,44 @@ mod tests {
         assert_eq!(t.root(), Some(FeatureId(7)));
         assert!(t.push("late", B).is_ok_and(|id| id == FeatureId(8)));
         assert!(t.push_with_id("dup", FeatureId(1), B).is_err());
+    }
+
+    /// M10-A: construction features carry timeline identity but are not
+    /// solids — never root, push_pull rejects them, and suppression of a
+    /// live consumer's plane is refused like any other consumed feature.
+    #[test]
+    fn construction_features_have_identity_but_are_never_solids() {
+        let plane = GeoNode::CPlane {
+            plane: PlaneDef::PointNormal {
+                p: [0.0, 0.0, 0.0],
+                n: [1.0, 0.0, 0.0],
+            },
+        };
+        let mut t = Timeline::default();
+        t.push("plate", B).unwrap();
+        t.push("mid", plane.clone()).unwrap();
+        t.push(
+            "bore",
+            GeoNode::Cylinder {
+                r: 1.0,
+                h: 2.0,
+                segs: 8,
+            },
+        )
+        .unwrap();
+        // M10 convention: the construction node sits between solids and
+        // takes an id, but root selection skips it AND trailing
+        // construction: a cplane defined LAST must not become the model.
+        assert_eq!(t.root(), Some(FeatureId(3)));
+        t.push("sym", plane).unwrap();
+        assert_eq!(t.root(), Some(FeatureId(3)));
+        assert_eq!(t.find("sym"), Some(FeatureId(4)));
+        // identity ops survive
+        t.rename(FeatureId(4), "mirror_sym").unwrap();
+        assert!(t.push_pull("F4:face:+x", 1.0).is_err());
+        // suppression works but a live consumer would block it (rule is
+        // operand-generic; mirrors arrive in M10-B to exercise it for real)
+        t.set_suppressed(FeatureId(4), true).unwrap();
+        t.set_suppressed(FeatureId(4), false).unwrap();
     }
 }

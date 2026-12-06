@@ -42,9 +42,18 @@
 //!   NAME = revolve(SKETCH, AXIS_LINE)         # full 360 deg about in-plane line
 //!   NAME = revolve(SKETCH, AXIS_LINE, DEG)    # partial sweep (0 < DEG <= 360)
 //!   NAME = revolve(SKETCH, AX, DEG, SWEEP_SEGS[, PROFILE_SEGS])
+//!
+//!   # --- M10-A: model-level construction geometry (named, referenceable) ---
+//!   NAME = cplane(X, Y, Z, NX, NY, NZ)        # plane from point + normal
+//!   NAME = cplane(SKETCH, CLINE)              # vertical plane through a
+//!                                             # sketch line/cline (the 3D
+//!                                             # meaning of that centerline)
+//!   NAME = caxis(X1, Y1, Z1, X2, Y2, Z2)      # axis through two model points
+//!   NAME = caxis(SKETCH, CLINE)               # sketch line/cline lifted to 3D
 //! ```
 //!
-//! The root of the solid is the LAST node defined. Units: millimetres.
+//! The root of the solid is the LAST solid node defined (M10-A: trailing
+//! construction nodes never become the root). Units: millimetres.
 //! Node operands are plain names and must already be defined (files read
 //! top-to-bottom — declaration order is the dependency order, typed as a
 //! `Timeline` of features instead of parsed at draw time).
@@ -61,7 +70,7 @@ use std::fmt;
 
 use crate::expr;
 use crate::sketch::{Constraint, Entity, Sketch};
-use crate::timeline::{FeatureId, GeoNode, Timeline};
+use crate::timeline::{AxisDef, FeatureId, GeoNode, PlaneDef, Timeline};
 
 #[derive(Clone, Debug)]
 pub struct ModelError {
@@ -863,6 +872,19 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
             "torus" => vec![ArgKind::Num; 4],
             "move" => vec![ArgKind::Node, ArgKind::Num, ArgKind::Num, ArgKind::Num],
             "union" | "cut" | "intersect" => vec![ArgKind::Node; 2],
+            // M10-A: construction geometry. Point+normal plane / two-point
+            // axis (6 nums), or a sketch line/cline reference (2 names).
+            "cplane" | "caxis" => match args.len() {
+                6 => vec![ArgKind::Num; 6],
+                2 => vec![ArgKind::Sketch, ArgKind::SketchEntity],
+                n => {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!("{call}() takes 6 numbers or (SKETCH, CLINE), got {n} arguments"),
+                    ));
+                }
+            },
             "extrude" => match args.len() {
                 2 => vec![ArgKind::Sketch, ArgKind::Num],
                 3 => vec![ArgKind::Sketch, ArgKind::Num, ArgKind::Num],
@@ -1087,6 +1109,58 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 y: vals[2],
                 z: vals[3],
             },
+            // M10-A: construction geometry nodes.
+            "cplane" => {
+                if args.len() == 6 {
+                    let n = [vals[3], vals[4], vals[5]];
+                    let norm = glam::DVec3::from(n).length();
+                    if !(n.iter().all(|v| v.is_finite())) || norm < 1e-12 {
+                        return Err(err(
+                            lineno,
+                            1,
+                            "cplane(): normal must be finite and non-zero".to_string(),
+                        ));
+                    }
+                    GeoNode::CPlane {
+                        plane: PlaneDef::PointNormal {
+                            p: [vals[0], vals[1], vals[2]],
+                            n,
+                        },
+                    }
+                } else {
+                    GeoNode::CPlane {
+                        plane: PlaneDef::SketchCline {
+                            sketch: names[0].clone(),
+                            cline: names[1].clone(),
+                        },
+                    }
+                }
+            }
+            "caxis" => {
+                if args.len() == 6 {
+                    let (a, b) = ([vals[0], vals[1], vals[2]], [vals[3], vals[4], vals[5]]);
+                    let d = glam::DVec3::from(b) - glam::DVec3::from(a);
+                    if a.iter().chain(b.iter()).any(|v| !v.is_finite())
+                        || d.length_squared() < 1e-24
+                    {
+                        return Err(err(
+                            lineno,
+                            1,
+                            "caxis(): points must be finite and distinct".to_string(),
+                        ));
+                    }
+                    GeoNode::CAxis {
+                        axis: AxisDef::TwoPoints { a, b },
+                    }
+                } else {
+                    GeoNode::CAxis {
+                        axis: AxisDef::SketchCline {
+                            sketch: names[0].clone(),
+                            cline: names[1].clone(),
+                        },
+                    }
+                }
+            }
             "union" => GeoNode::Union {
                 a: ops[0],
                 b: ops[1],
@@ -1171,6 +1245,24 @@ pub fn canonical_pcm(m: &Model) -> Result<String, String> {
             GeoNode::Union { a, b } => format!("union({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Cut { a, b } => format!("cut({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Intersect { a, b } => format!("intersect({}, {})", n_of(*a), n_of(*b)),
+            GeoNode::CPlane { plane } => match plane {
+                PlaneDef::PointNormal { p, n } => format!(
+                    "cplane({}, {}, {}, {}, {}, {})",
+                    p[0], p[1], p[2], n[0], n[1], n[2]
+                ),
+                PlaneDef::SketchCline { sketch, cline } => {
+                    format!("cplane({sketch}, {cline})")
+                }
+            },
+            GeoNode::CAxis { axis } => match axis {
+                AxisDef::TwoPoints { a, b } => format!(
+                    "caxis({}, {}, {}, {}, {}, {})",
+                    a[0], a[1], a[2], b[0], b[1], b[2]
+                ),
+                AxisDef::SketchCline { sketch, cline } => {
+                    format!("caxis({sketch}, {cline})")
+                }
+            },
             GeoNode::Extrude { .. } | GeoNode::Revolve { .. } => {
                 return Err("model references sketches; canonical re-emission blocked".into());
             }
@@ -1556,5 +1648,86 @@ part  = cut(plate, bore)
             panic!("b must be a move");
         };
         assert_eq!(node, FeatureId(8));
+    }
+
+    /// M10-A: construction geometry grammar — all four constructor
+    /// forms parse, validation errors are located and named, trailing
+    /// construction never becomes the root, and the canonical
+    /// re-emission round-trips through the parser.
+    #[test]
+    fn construction_grammar_parses_validates_and_reemits() {
+        let src = "plate@1 = box(2,2,2)\
+                   \nsym = cplane(0, 0, 0, 1, 0, 0)\
+                   \nspin = caxis(0, 0, 0, 0, 10, 0)";
+        let m = parse_model(src, "c.pcm").unwrap();
+        assert_eq!(
+            m.graph.root(),
+            Some(FeatureId(1)),
+            "trailing caxis is not a solid"
+        );
+        assert!(m.graph.features[1].op.is_construction());
+        assert!(m.graph.features[2].op.is_construction());
+        let GeoNode::CPlane {
+            plane: PlaneDef::PointNormal { p, n },
+        } = m.graph.features[1].op
+        else {
+            panic!("sym must be a point-normal cplane");
+        };
+        assert_eq!((p, n), ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        let GeoNode::CAxis {
+            axis: AxisDef::TwoPoints { a, b },
+        } = m.graph.features[2].op
+        else {
+            panic!("spin must be a two-point caxis");
+        };
+        assert_eq!((a, b), ([0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+
+        // sketch-cline forms: vertical plane and lifted axis
+        let sk_src = "s = newsketch()\na = point(s, 0, 0)\nb = point(s, 10, 0)\
+                      \ncl = cline(s, a, b)\
+                      \nvp = cplane(s, cl)\nax = caxis(s, cl)\
+                      \nplate = box(1,1,1)";
+        let m = parse_model(sk_src, "cs.pcm").unwrap();
+        assert!(matches!(
+            m.graph.features[0].op,
+            GeoNode::CPlane {
+                plane: PlaneDef::SketchCline { .. }
+            }
+        ));
+        assert!(matches!(
+            m.graph.features[1].op,
+            GeoNode::CAxis {
+                axis: AxisDef::SketchCline { .. }
+            }
+        ));
+
+        // validation: located, named errors
+        let e = parse_model("p = cplane(0,0,0, 0,0,0)", "x.pcm").unwrap_err();
+        assert!(e.msg.contains("normal must be finite and non-zero"), "{e}");
+        let e = parse_model("p = caxis(1,2,3, 1,2,3)", "x.pcm").unwrap_err();
+        assert!(e.msg.contains("finite and distinct"), "{e}");
+        let e = parse_model("p = cplane(1,2,3)", "x.pcm").unwrap_err();
+        assert!(e.msg.contains("6 numbers or (SKETCH, CLINE)"), "{e}");
+        let e = parse_model("p = cplane(nope, cl)", "x.pcm").unwrap_err();
+        assert!(e.msg.contains("undefined sketch"), "{e}");
+        let e = parse_model(
+            "s = newsketch()\na = point(s,0,0)\np = caxis(s, a)",
+            "x.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("must be a line or cline entity"), "{e}");
+
+        // canonical re-emission round trip (ids pinned, construction survives)
+        let m = parse_model(
+            "plate@1 = box(2,2,2)\nsym = cplane(0,0,0, 1,0,0)\nspin = caxis(0,0,0, 0,10,0)",
+            "c.pcm",
+        )
+        .unwrap();
+        let pcm = canonical_pcm(&m).expect("construction-only-carrying geometry file re-emits");
+        let m2 = parse_model(&pcm, "c.reemit.pcm").expect("canonical form must re-parse");
+        assert_eq!(m2.graph.root(), Some(FeatureId(1)));
+        assert_eq!(m2.graph.find("sym"), Some(FeatureId(2)));
+        assert_eq!(m2.graph.find("spin"), Some(FeatureId(3)));
+        assert_eq!(m2.graph.features, m.graph.features);
     }
 }

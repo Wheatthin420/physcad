@@ -310,6 +310,32 @@ fn run(args: Vec<String>) -> Result<(), String> {
             csg::GeoNode::Union { .. } => "union",
             csg::GeoNode::Cut { .. } => "cut",
             csg::GeoNode::Intersect { .. } => "intersect",
+            csg::GeoNode::CPlane { plane } => {
+                let what = match plane {
+                    physcad::timeline::PlaneDef::PointNormal { p, n } => format!(
+                        "cplane point ({}, {}, {}) normal ({}, {}, {})",
+                        p[0], p[1], p[2], n[0], n[1], n[2]
+                    ),
+                    physcad::timeline::PlaneDef::SketchCline { sketch, cline } => {
+                        format!("cplane vertical through cline {cline} (sketch {sketch})")
+                    }
+                };
+                println!("  #{i:<2} {id} {name:<12} {what}");
+                continue;
+            }
+            csg::GeoNode::CAxis { axis } => {
+                let what = match axis {
+                    physcad::timeline::AxisDef::TwoPoints { a, b } => format!(
+                        "caxis ({}, {}, {}) -> ({}, {}, {})",
+                        a[0], a[1], a[2], b[0], b[1], b[2]
+                    ),
+                    physcad::timeline::AxisDef::SketchCline { sketch, cline } => {
+                        format!("caxis lifted from cline {cline} (sketch {sketch})")
+                    }
+                };
+                println!("  #{i:<2} {id} {name:<12} {what}");
+                continue;
+            }
         };
         println!("  #{i:<2} {id} {name:<12} {kind}");
     }

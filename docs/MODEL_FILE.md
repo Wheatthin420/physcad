@@ -75,6 +75,29 @@ mesh and STL bytes (single-threaded manifold, fixed STL header, no
 timestamps). Verified in tests/m3_gates.rs and cross-process in
 MILESTONES.md.
 
+### M10-A: model-level construction planes and axes
+
+Construction geometry is named, referenceable model data — a feature in
+the timeline (it takes a `FeatureId`, can be pinned `NAME@K`, renamed,
+suppressed) but not a solid: it is never the root and never a boolean or
+move operand; mirror and pattern ops (M10-B/C) reference it by name:
+
+    sym   = cplane(0, 0, 0, 1, 0, 0)   # plane through point, with normal
+    vp    = cplane(sk, cl)             # VERTICAL plane through a sketch
+                                       # line/cline: the 3D meaning of that
+                                       # centerline (normal = in-plane
+                                       # perpendicular, sketch lifts to z=0)
+    spin  = caxis(0, 0, 0, 0, 10, 0)   # axis through two model points
+    ax    = caxis(sk, cl)              # sketch line/cline lifted to 3D
+
+The sketch-cline forms resolve against the SOLVED sketch (same determinism
+contract as revolve axes). A cplane/caxis defined after the last solid
+does not change the root. Validation: cplane normals must be non-zero,
+caxis points distinct; a `cplane(sk, ent)`/`caxis(sk, ent)` operand must be
+a line or cline entity. Canonical re-emission round-trips all four forms
+(sketch-bearing files stay refused, M8 limit). Verified in tests/m10_gates.rs
+(gate A) and model.rs `construction_grammar_parses_validates_and_reemits`.
+
 ## M4 sketch statements
 
 Same line-based grammar; sketch entities/constraints are statements of

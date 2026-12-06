@@ -174,6 +174,24 @@ fn get(cache: &[Option<Manifold>], i: usize) -> Result<&Manifold, KernelError> {
         .ok_or_else(|| KernelError(format!("operand #{i} not evaluated")))
 }
 
+/// M10-A: solid-operand lookup. A construction feature (cplane/caxis)
+/// resolves through the timeline but is not a solid: booleans and moves
+/// must say so by name instead of hitting the empty-cache invariant.
+fn get_solid<'a>(
+    graph: &'a Timeline,
+    cache: &'a [Option<Manifold>],
+    i: usize,
+    what: &str,
+) -> Result<&'a Manifold, KernelError> {
+    if graph.features[i].op.is_construction() {
+        return Err(KernelError(format!(
+            "{what}: operand {:?} is construction geometry — reference it from mirror/pattern, not a boolean",
+            graph.features[i].name
+        )));
+    }
+    get(cache, i)
+}
+
 /// Validate primitive dimensions before tessellation: file input is
 /// untrusted, and the tessellators assert (debug) — the library path must
 /// answer with an error instead.
@@ -301,6 +319,13 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
         }
         let name = feat.name.clone();
         let id = feat.id;
+        if feat.op.is_construction() {
+            // M10-A: construction geometry carries identity (id, name,
+            // @K pin, consumer guards) but evaluates to nothing; the
+            // cache slot stays None and get_solid names it if a boolean
+            // or move ever tries to consume it.
+            continue;
+        }
         let built = match &feat.op {
             GeoNode::Box { w, h, d } => {
                 dim_ok(&name, &[("width", *w), ("height", *h), ("depth", *d)])?;
@@ -414,31 +439,33 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                         ..r.clone()
                     })
                     .collect();
-                cache[p]
-                    .as_ref()
-                    .ok_or_else(|| KernelError(format!("operand #{p} not evaluated")))?
-                    .translate(*x, *y, *z)
+                get_solid(graph, &cache, p, "move")?.translate(*x, *y, *z)
             }
             GeoNode::Union { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);
                 tables[i] = merged_table(&tables[pa], &tables[pb]);
-                let ca = get(&cache, pa)?;
-                let cb = get(&cache, pb)?;
+                let ca = get_solid(graph, &cache, pa, "union")?;
+                let cb = get_solid(graph, &cache, pb, "union")?;
                 ca.union(cb)
             }
             GeoNode::Cut { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);
                 tables[i] = merged_table(&tables[pa], &tables[pb]);
-                let ca = get(&cache, pa)?;
-                let cb = get(&cache, pb)?;
+                let ca = get_solid(graph, &cache, pa, "cut")?;
+                let cb = get_solid(graph, &cache, pb, "cut")?;
                 ca.difference(cb)
             }
             GeoNode::Intersect { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);
                 tables[i] = merged_table(&tables[pa], &tables[pb]);
-                let ca = get(&cache, pa)?;
-                let cb = get(&cache, pb)?;
+                let ca = get_solid(graph, &cache, pa, "intersect")?;
+                let cb = get_solid(graph, &cache, pb, "intersect")?;
                 ca.intersection(cb)
+            }
+            GeoNode::CPlane { .. } | GeoNode::CAxis { .. } => {
+                // unreachable: construction features are skipped by the
+                // is_construction guard above the match (M10-A)
+                unreachable!("construction geometry is never evaluated as a solid")
             }
         };
         cache[i] = Some(built);
