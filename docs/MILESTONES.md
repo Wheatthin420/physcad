@@ -10,7 +10,7 @@
 | 6 | Timeline data model + stable topology naming | DONE | 2026-11-24 | crates/physcad/src/timeline.rs (FeatureId + Timeline + insert_at/rename edit ops) + src/naming.rs (analytic FaceRecords per feature: Plane/Cylinder/Sphere/Cone/Torus; triangle re-identification + component grouping) + GeoNode operands upgraded positional usize -> FeatureId + `NAME@K` id pins in .pcm + Solid.faces readout in CLI. Mesh-based continuity heuristic, no B-rep (decision + algorithm + failure modes FM-1..FM-7 in docs/NAMING.md). crates/physcad/tests/m6_gates.rs: 12 gates incl. the DoD re-bind suite (param edit w60->80: same 7 keys, +x centroid 30->40, bore wall fixed; mid-tree rename bore->hole: keys AND centroids identical; mid-tree insertion: keys identical bit-identical centroids; extrude walls named by sketch entity; revolve cyl/plane/cone families; 180-deg cap coincidence pinned as deterministic FM-3). Evidence below |
 | 7 | CAM draft (adaptive pocket → GRBL-dialect G-code + sim) | DONE | 2026-11-24 | crates/physcad/src/cam/{mod,gcode,plan,sim,feeds}.rs + Solid.table face-binding for CAM ops + examples/pocket-plate.pcm (non-convex C + island) + crates/physcad/tests/m7_gates.rs (3 gates: computed feeds; full pipeline = plan -> emit -> OUR grammar gate -> THIRD-PARTY `gcode` crate parse -> manifold sim vs CSG boolean, vol diff 0.39% < 3% bound, gouge 0.40% < 0.5% bound, coverage self-cert 0.048 mm < 0.1 mm; face-key binding survives param edit t12->t15: whole bound path shifts +1.5 mm exactly) + docs/CAM.md (dialect subset table, every claim cited to grbl wiki/source + Harvey Tool chart) + docs/m7-toolpath.png (rendered from the sim's PARSED segments, pixel probes assert). Evidence below |
 | 8 | Timeline UX: suppress / reorder / edit-suppressed + direct Push/Pull (+ GUI windows M8b/M8c) | DONE | 2026-12-05 | Feature.suppressed + set_suppressed/move_to/set_op/push_pull + `!` marker + canonical_pcm + CLI `physcad edit` + physcad-view timeline window (same engine verbs) + m8_gates + m8b_smoke. Evidence: M8/M8b/M8c sections below |
-| 9 | Sketch depth: 4 entity kinds + 7 constraints + trim/extend/offset/fillet-at-sketch | IN PROGRESS | 2026-12-05 | A+B+C shipped: Entity::{Ellipse,Spline,Polygon,Construction} + grammar (ellipse/spline/polygon/rect/cline) + region/extrude/revolve integration; Constraint::{Parallel,Perpendicular,Equal*,Concentric,On*,Symmetric,EqualSpacing} with dual-number Jacobians; sketch::ops trim/extend/offset/fillet-at-sketch (graph edits, touched-constraint report) + `physcad sketch` CLI verb + sketch_pcm re-emission (points-first order, $-helpers renamed). m9_gates.rs 19 tests (exact-poly devs 0.0; constraint gates max|res| ≤ 3.9e-13; op gates: miter (8,2) shared point, corner-fillet tangent/center exact to 1e-9, emit round-trip solves, rect self-anchors hidden $-corners to dof 0 via new aligned_h/aligned_v). D: examples/m9-sketch.pcm (every entity kind + M9 constraint set, 56 eqs/56 params rank 56 dof 0, max|res| 4.2e-14) through the headless wgpu capture stage — m9_capture.rs pixel probes (teal 1579, green ellipse 434, violet spline 156, amber dashed clines 245 with 4-run scanline proving the gaps, red dots 280); docs/m9-sketch.png sha256 7d752156e3791b9b91fbb5204432a785c2407a7e81c8fbb1379ec375a10cfc9e. Pending: docs honesty pass (E). |
+| 9 | Sketch depth: 4 entity kinds + 7 constraints + trim/extend/offset/fillet-at-sketch | DONE | 2026-12-06 | A+B+C shipped: Entity::{Ellipse,Spline,Polygon,Construction} + grammar (ellipse/spline/polygon/rect/cline) + region/extrude/revolve integration; Constraint::{Parallel,Perpendicular,Equal*,Concentric,On*,Symmetric,EqualSpacing} with dual-number Jacobians; sketch::ops trim/extend/offset/fillet-at-sketch (graph edits, touched-constraint report) + `physcad sketch` CLI verb + sketch_pcm re-emission (points-first order, $-helpers renamed). m9_gates.rs 19 tests (exact-poly devs 0.0; constraint gates max|res| ≤ 3.9e-13; op gates: miter (8,2) shared point, corner-fillet tangent/center exact to 1e-9, emit round-trip solves, rect self-anchors hidden $-corners to dof 0 via new aligned_h/aligned_v). D: examples/m9-sketch.pcm (every entity kind + M9 constraint set, 56 eqs/56 params rank 56 dof 0, max|res| 4.2e-14) through the headless wgpu capture stage — m9_capture.rs pixel probes (teal 1579, green ellipse 434, violet spline 156, amber dashed clines 245 with 4-run scanline proving the gaps, red dots 280); docs/m9-sketch.png sha256 7d752156e3791b9b91fbb5204432a785c2407a7e81c8fbb1379ec375a10cfc9e. E: ledger recount 9/27/186=222 verified row-by-row; stale roadmap claims in 'What the numbers actually say' corrected to shipped-state. Evidence: M9 section below. |
 
 Key survey findings that changed the ladder:
 - slvs = GPL-3.0; M4 proceeds with own LM solver unless user approves GPL.
@@ -505,3 +505,59 @@ Rollback playhead semantics NOT faked: engine lacks a history marker
 
 Gates: fmt clean; clippy 0; cargo test --workspace = 149 passed, 0 failed
 (+1 transport test). Frame extracts live in the session scratch dir only.
+
+## M9 evidence (2026-12-05/06, sketch depth; commits 4586838 / 9cde4dc / bfb9761 / d7ca005)
+
+A — entity kinds (4586838): Entity::{Ellipse,Spline,Polygon,Construction} +
+.pcm verbs ellipse/spline/polygon/rect/cline; wired through solver params
+(ellipse owns .b), loops.rs region extraction (Construction never a
+boundary; cline is a legal revolve axis), naming.rs walls (polygon edges
+get `wall:NAME#k` plane records; ellipse/spline walls documented FM-1
+unmatched-triangle remainders). Exact-poly volume gates:
+[polygon-rect-extrude] dev 0.000e0; [cline-revolve] V=803.673651980
+exact dev 0.000e0; [ellipse-extrude] V=940.964547164 dev 0.000e0;
+spline region area 17.739620 (39 pts).
+
+B — constraints (9cde4dc): Parallel, Perpendicular, Equal (5 kind-split
+variants mirroring the tangent() precedent), Concentric, OnLine/OnCircle/
+OnArc/OnEllipse, Symmetric, EqualSpacing; dual-number exact Jacobians,
+own LM solver (slvs stays vendored-out: GPL-3.0). m9_gates constraint
+blocks: max|res| <= 3.9e-13, rank/dof as designed, closed-form
+coordinates to ~1e-12 (on-curve ellipse x = 10*sqrt(1-6.25/36)).
+
+C — ops + CLI (bfb9761): sketch::ops trim/extend/offset/fillet-at-sketch
+as graph edits (carriers preserved; touched-constraint report; '$'-named
+generated helpers unreferenceable by grammar by construction); CLI
+`physcad sketch MODEL.pcm SK --trim/--extend/--offset/--fillet/--out`;
+model::sketch_pcm standalone re-emission (points-before-curves, $->$'_'
+sanitizer). Op gates: mitered chain (0,2)-(8,2)-(8,10) shared miter
+point; fillet tangent/center/quarter-sweep to 1e-9; emit->re-parse
+multiset equivalence + re-solve; honest-error paths (parallel extend,
+no-reach, oversized fillet, whole-entity trim, arc-split refusal).
+
+D — capture (d7ca005): examples/m9-sketch.pcm solves 56 eqs / 56 params
+rank 56 dof 0 max|res| 4.155e-14 8 iters no redundant; headless wgpu
+capture probes teal 1579 / green 434 / violet 156 / amber 245 / red 280
+px, amber scanline run probe 4 runs with gaps = dashed construction
+render shipped; docs/m9-sketch.png sha256
+7d752156e3791b9b91fbb5204432a785c2407a7e81c8fbb1379ec375a10cfc9e.
+Engine fix found on the way: rect() self-anchors its hidden corners via
+new Constraint::AlignedH/AlignedV (grammar aligned_h/aligned_v), dof 0
+gate included.
+
+E — honesty: ledger recount row-by-row (DONE 9 + PARTIAL 27 +
+MISSING 186 = 222 matches header and all 14 section summary rows);
+'What the numbers actually say' rewritten from roadmap voice to
+shipped voice for M8/M9.
+
+Gates each commit: cargo fmt --all --check rc 0;
+cargo clippy --workspace --all-targets -j 3 -- -D warnings rc 0;
+cargo test --workspace -j 3 rc 0 — final 169 passed, 0 failed,
+19 blocks (~/hotline-harness/m9-tests.txt). No --release. No new
+crates (Cargo.lock byte-identical to baseline 2d4d229).
+
+Known remainders (honest): interactive in-canvas sketch editing (ops
+are engine+CLI only), diameter + driven dimensions, tangent/3-point
+shape variants, ellipse/spline analytic wall naming (FM-1), mid-sweep
+arc split (trim v1), ellipse/spline offset (chain+circle/arc only),
+3D sketch, and everything behind the 33 kernel rows.

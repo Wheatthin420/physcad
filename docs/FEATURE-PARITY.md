@@ -30,7 +30,7 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 
 ## What the numbers actually say
 
-- **The 190 is inflated by CAM distribution, not engineering.** 74 of 222 rows are CAM,
+- **The MISSING count is inflated by CAM distribution, not engineering.** 74 of 222 rows are CAM,
   and ~40 of those are one row per machine post (Haas, Fanuc, ShopBot, …). Our one
   GRBL-dialect post + grammar gate scores 1 row against 40. Closing CAM rows is mostly
   post-file authoring, which is cheap; it is not where the product is thin.
@@ -38,12 +38,13 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
   thread, hole wizard, sheet metal, surfaces, mesh→solid, draft, delete-face). Until the
   Truck-vs-OCCT decision is taken, those 33 are unwritable, and so is every part that
   needs an edge break. This is the decision gate SURVEY.md called "M5+".
-- **The rows that make a machined part possible today need no kernel at all:** assemblies
-  and joints (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings
-  (11), sketch depth (14: parallel/perpendicular/equal/concentric/on-curve/symmetric
-  constraints, shapes, trim/extend/offset), timeline UX (suppress, reorder, Push/Pull),
-  pattern + mirror + construction geometry. That is ~55 rows of real capability that
-  sit in front of the hard 33.
+- **The rows that make a machined part possible need no kernel at all:** sketch depth
+  (14: parallel/perpendicular/equal/concentric/on-curve/symmetric constraints, shapes,
+  trim/extend/offset/fillet) — SHIPPED at M9 — and timeline UX (suppress, reorder,
+  Push/Pull) — SHIPPED at M8. Remaining no-kernel rungs: assemblies and joints
+  (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings (11),
+  pattern + mirror + construction planes. That is ~55 rows of real capability that
+  sit in front of the hard 33; 26 of them are now closed.
 
 ## Ladder read
 
