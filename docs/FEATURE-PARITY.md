@@ -7,7 +7,7 @@ source HTML `sha256 2b522ee496148bf93f421906ee808c7512ceca56d5d347791218702df849
 This ledger records only their **function names** — their prose, wording and UI layout
 are not copied into this repo. Feature behaviour is not protectable; their text and look are.
 
-## Score: 222 target functions — ours **DONE 9, PARTIAL 29, MISSING 184**
+## Score: 222 target functions — ours **DONE 11, PARTIAL 32, MISSING 179**
 
 33 rows are gated on a curved-surface (B-rep) kernel, flagged **K**.
 
@@ -16,7 +16,7 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Modeling | 36 | 1 | 8 | 27 |
 | Sketch | 18 | 2 | 6 | 10 |
 | 3D Sketch (Labs) | 5 | 0 | 0 | 5 |
-| Assemblies and joints | 16 | 0 | 0 | 16 |
+| Assemblies and joints | 16 | 2 | 3 | 11 |
 | Sheet metal | 9 | 0 | 0 | 9 |
 | Drawings | 11 | 0 | 1 | 10 |
 | CAM | 74 | 3 | 6 | 65 |
@@ -43,10 +43,14 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
   trim/extend/offset/fillet) — SHIPPED at M9 — and timeline UX (suppress, reorder,
   Push/Pull) — SHIPPED at M8 — and pattern + mirror + construction planes — SHIPPED
   at M10 (rect/circular lattices, plane mirror, model-level cplanes/axes; path
-  pattern stays open). Remaining no-kernel rungs: assemblies and joints
-  (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings (11).
+  pattern stays open). Assembly basics (components, placement, BOM,
+  interference) are SHIPPED at M11; the joint solver reusing our 2D LM
+  machinery generalizes to 3D constraints stays M11b. Remaining
+  no-kernel rungs: drawings (11) and the assembly remainder.
   That is ~55 rows of real capability that
-  sit in front of the hard 33; 28 of them are now closed.
+  sit in front of the hard 33; 33 of them are now closed — M11 opened the
+  assembly rung (Components + BOM DONE; joints pinned as a data seam,
+  placement and static interference PARTIAL; the joint SOLVER is M11b).
 
 ## Ladder read
 
@@ -141,20 +145,20 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 
 | target function | ours | K | our state / evidence |
 |---|---|---|---|
-| Components | MISSING |  | - |
-| Joints | MISSING |  | - |
+| Components | DONE |  | M11: `component(BODY,X,Y,Z)` / `rotcomponent(BODY,AXIS,DEG,X,Y,Z)` place any solid body (feature-tree body or nested assembly) with pinned ids; `assembly(...)` root = exact kernel union (overlap-corrected, never summed — gated exact); component keys `A{id}` stable under file/parts re-order (gauntlet `gate_component_keys_stable_under_reorder_and_retes`: identical keys, bit-identical body volumes, identical face keys, byte-identical BOM). Missing: GUI assembly tree editing |
+| Joints | PARTIAL |  | M11 seam: `fixed(a,b)` + `coincident_axis(ax_a,ax_b)` are joints pinned as DATA — timeline citizens with ids/pins/rename/suppression guards, never roots, never solid operands (parse- and eval-time refusals named) — but NO solver math yet (deliberate: no half-solve). M11b: place-from-joint solver reusing the M4 LM machinery |
 | Parallel and Tangent joints (Labs) | MISSING |  | - |
 | Parent joints | MISSING |  | - |
 | Constrain | MISSING |  | - |
 | Rigid Group | MISSING |  | - |
 | Motion links | MISSING |  | - |
-| Limits and collisions | MISSING |  | - |
+| Limits and collisions | PARTIAL |  | M11: static pairwise interference detection — `physcad interference` ANDs every component pair through the kernel: designed overlap reports its exact volume (`2400.0` bits-level gate), face contact reports EXACTLY 0.0 (pinned zero law, `gate_interference_face_contact_is_exactly_zero`). Missing: joint limits, motion-time collision, animation-time checks |
 | Drive and animate | MISSING |  | - |
-| Move and Align | MISSING |  | - |
+| Move and Align | PARTIAL |  | M11: placement transforms are .pcm data (translation; rotate-about-named-caxis then translate, contract order); re-order proof in the naming gauntlet. Missing: interactive move/align in the viewer, snap-to, drag manipulators |
 | Linked parts | MISSING |  | - |
 | Linked copies | MISSING |  | - |
 | McMaster-Carr | MISSING |  | - |
-| Bill of Materials | MISSING |  | - |
+| Bill of Materials | DONE |  | M11: `physcad bom MODEL.pcm` — deterministic rows keyed on shared body definition (`B{id}`), quantities = linked copies, exact f64 unit/line volumes (qty x unit exact-double), id order; byte-identical across runs (in-process gates + cross-process sha256 `8d393835..`). Missing: materials/cost columns, GUI parts table |
 | Gears and pulleys | MISSING |  | - |
 | Gridfinity | MISSING |  | - |
 

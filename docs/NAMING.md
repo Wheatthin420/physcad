@@ -163,3 +163,52 @@ Determinism points pinned by the M10 gates:
 - The geometric test itself: closed-form surface distance in f64,
   tolerance 5 orders of magnitude above kernel noise and 8 below any
   feature dimension.
+
+## M11: components, assemblies, and the face-contact zero law
+
+Assemblies mint **two new key families**, both identity-by-`FeatureId`
+exactly like face keys:
+
+- **Component keys `A{feature id}`** — one per `component`/`rotcomponent`
+  node. Placement (translate, or rotate-about-`caxis`-then-translate) is
+  geometry; the key is the pinned id, so it survives file re-order,
+  renames, and re-tessellation. The gauntlet
+  (`gate_component_keys_stable_under_reorder_and_retes`) re-orders the
+  component statements and the assembly's parts list and asserts:
+  identical component-key sets, bit-identical body volumes
+  (`f64::to_bits`), identical root face-key lists, byte-identical BOM
+  text.
+- **Body keys `B{feature id}`** — the BOM row key. Several components
+  placing one body definition (linked copies) count as `qty = N`; the
+  unit volume is that one body's exact kernel volume (placement is
+  rigid), the line total the exact f64 product.
+
+Face naming is untouched by assemblies: a component **transforms** the
+body's declaring records (`translate`, `rotate` then `translate`) and
+merges part tables in declaration order — the M10 precedent, so every
+component wall answers to the ORIGINAL declaring feature (`F1:face:-x`,
+not a placement-specific name). FM-3 (coincident declaring surfaces
+tie-break by table order) now reads as *part order* inside an
+`Assembly`: two components declaring the same plane at the same spot
+resolve to the earlier-listed part's key. Deterministic, and the
+gauntlet file deliberately contains no coincident cross-body
+declarations so key stability is provable; when parts DO declare
+coincident surfaces (e.g. flush face contact), the contact seam faces
+are consumed by the union anyway (FM-1, pinned since M10).
+
+**The face-contact zero law (pinned 2026-12-06):** the kernel AND
+(`Manifold::intersection`) of two solids touching at a face returns an
+empty manifold whose volume is EXACTLY +0.0 (bits `0x0000000000000000`)
+— not epsilon-small — and the touching union's volume is the exact sum.
+Gates: `gate_interference_face_contact_is_exactly_zero` (bits-level
+assert) and `gate_interference_designed_overlap_exact` (designed
+overlap `2400.0` exact, boxes are kernel-exact). A 90-deg rotated
+component keeps only 1e-9-level agreement (the ~2e-16 quaternion
+residue documented in the M10 section), so rotated pairs are gated with
+tolerance and unrotated pairs at the bits.
+
+Joints (`fixed`, `coincident_axis`) are reference-only features like
+construction geometry: ids, `@K` pins, renames, suppression guards —
+but they mint no faces, are never roots, and are never evaluated.
+The joint SOLVER is deliberately unbuilt (M11b); the seam is pinned as
+data so nothing downstream has to guess what a joint meant.

@@ -12,6 +12,7 @@
 | 8 | Timeline UX: suppress / reorder / edit-suppressed + direct Push/Pull (+ GUI windows M8b/M8c) | DONE | 2026-12-05 | Feature.suppressed + set_suppressed/move_to/set_op/push_pull + `!` marker + canonical_pcm + CLI `physcad edit` + physcad-view timeline window (same engine verbs) + m8_gates + m8b_smoke. Evidence: M8/M8b/M8c sections below |
 | 9 | Sketch depth: 4 entity kinds + 7 constraints + trim/extend/offset/fillet-at-sketch | DONE | 2026-12-06 | A+B+C shipped: Entity::{Ellipse,Spline,Polygon,Construction} + grammar (ellipse/spline/polygon/rect/cline) + region/extrude/revolve integration; Constraint::{Parallel,Perpendicular,Equal*,Concentric,On*,Symmetric,EqualSpacing} with dual-number Jacobians; sketch::ops trim/extend/offset/fillet-at-sketch (graph edits, touched-constraint report) + `physcad sketch` CLI verb + sketch_pcm re-emission (points-first order, $-helpers renamed). m9_gates.rs 19 tests (exact-poly devs 0.0; constraint gates max|res| ≤ 3.9e-13; op gates: miter (8,2) shared point, corner-fillet tangent/center exact to 1e-9, emit round-trip solves, rect self-anchors hidden $-corners to dof 0 via new aligned_h/aligned_v). D: examples/m9-sketch.pcm (every entity kind + M9 constraint set, 56 eqs/56 params rank 56 dof 0, max|res| 4.2e-14) through the headless wgpu capture stage — m9_capture.rs pixel probes (teal 1579, green ellipse 434, violet spline 156, amber dashed clines 245 with 4-run scanline proving the gaps, red dots 280); docs/m9-sketch.png sha256 7d752156e3791b9b91fbb5204432a785c2407a7e81c8fbb1379ec375a10cfc9e. E: ledger recount 9/27/186=222 verified row-by-row; stale roadmap claims in 'What the numbers actually say' corrected to shipped-state. Evidence: M9 section below. |
 | 10 | Pattern (rect/circular) + mirror + model-level construction planes/axes — engine, naming, grammar, render | DONE | 2026-12-06 | A: `cplane()`/`caxis()` timeline citizens (pinned/renameable/suppressible, never root, refused as boolean/move operands, MODEL_FILE.md M10-A, viewer glyphs ◫/↕). B: `GeoNode::Mirror` over a named cplane (point-normal or vertical-through-sketch-cline, resolved vs the SOLVED sketch): det(−1) mesh reflection + winding swap gated by mandatory `closed_manifold_check()`, analytic `Surface::reflect` for all 5 record families, exact-double volumes. C: `rectpattern`/`circpattern` duplicate the DAG (cached manifold + analytic records per instance; overlap unions exact not summed; 8×45° centroid rotation rel dev 0.000e0; ≤4096-instance guard). D: NAMING.md M10 section + bit-determinism/suppress-reorder/FM-1-honesty gates. E: .pcm verbs with parse-time operand-kind checks + CLI readout + examples/m10-pattern.pcm + m10_capture.rs (10 named cylindrical faces vs 1 bore-plate baseline, genus 10, exact-polyhedron volume rel dev 1.33e-16, ring+grid scanline see-through islands, mirrored-lug past-edge window 225/225 solid) + docs/m10-pattern.png. m10_gates.rs 12 gates + 3 unit tests + 1 capture gate; 188 tests green (FMT/CLIPPY/TEST rc 0); ledger recount 9/29/184=222 verified row-by-row. No kernel/B-rep, no GUI interactive editing — pattern GUI editor, path pattern, face/edge mirror operands stay open. Commits 3b82e4c / 7d5eed0 / 745c3b1 / 791a30f / (E docs+capture). Evidence: M10 section below. |
+| 11 | Assemblies first rung: components as placed bodies, placement, deterministic BOM, CSG interference, joints pinned as DATA | DONE | 2026-12-06 | A: `component(BODY,X,Y,Z)` / `rotcomponent(BODY,AXIS,DEG,X,Y,Z)` (rotate-about-named-caxis then translate; contract order) place any solid body incl. nested assemblies; `assembly(...)` root = exact kernel union, overlap-corrected (42400.000000 exact on the demo, never the 44800 sum); joints `fixed`/`coincident_axis` are reference-only timeline citizens (ids/pins/guards; never root, never operand, parse+eval refusals; NO solver — M11b). `.pcm` v-next strictly additive: old-file compat goldens gate (bore-plate 28309.777414, torus-plate 9903.265535, parse+evaluate+canonical re-emit tables identical). B: NAMING.md M11 section — component keys `A{id}`, body keys `B{id}`; m10-style gauntlet (`gate_component_keys_stable_under_reorder_and_retes`): re-order statements+parts → identical keys, bit-identical body volumes, identical face keys, byte-identical BOM. C: `physcad bom` — rows by shared body definition (qty = linked copies, exact f64 unit/line volumes), id order; byte-identical in-process x2 and cross-process (sha256 8d39383572593782..). D: `physcad interference` — pairwise kernel AND: designed overlap EXACT 2400.0, face-contact zero law pinned at the bits (`overlap_mm3.to_bits()==0.0`), pairs canonically id-ordered; text sha256 b1f334d03f827c1b.. E: headless capture m11_capture.rs: 4 items (plate blue A3 / biting lug copper A4 / touching lug green A5 / amber AND-marker 1.45x collar = documented visibility exaggeration of the exact 2400 mm^3 intersection); pixels blue 46038, copper 30810, green 2196, amber 16814; scanline blue|amber16|copper164|amber16|blue brackets the clash zone at the geometry's own location; vision self-check clean; docs/m11-assembly.png sha256 fa244c3535794926.. F: honest flips Components DONE, BOM DONE, Joints PARTIAL (data seam), Move-and-Align PARTIAL, Limits-and-collisions PARTIAL (static interference); ledger recount 11/32/179=222 verified row-by-row by script. m11_gates.rs 9 gates + 3 lib unit tests + 1 capture gate; 201 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11-tests.txt). No kernel/B-rep, no new crates, no GUI edits. Commits 80fd364 / 477fc49 / ed532bd / (docs). Evidence: M11 section below. |
 
 Key survey findings that changed the ladder:
 - slvs = GPL-3.0; M4 proceeds with own LM solver unless user approves GPL.
@@ -603,3 +604,63 @@ over faces/edges as operands; derived construction planes (offset,
 angle, tangent, midplane); GUI pattern/mirror editors (M10 brief: no
 GUI interactive editing); FM-2 component-index stability when pattern
 instances cross (documented, deferred to the editor milestone).
+
+## M11 evidence (2026-12-06, assemblies first rung; commits 80fd364 / 477fc49 / ed532bd)
+
+Gates, this box, `main` after F: `cargo fmt --all --check` rc 0;
+`cargo clippy --workspace --all-targets -j 3 -- -D warnings` rc 0;
+`cargo test --workspace -j3` rc 0 — 201 passed / 0 failed
+(authoritative log: ~/hotline-harness/m11-tests.txt). Baseline 188;
+M11 adds 9 m11_gates integration gates, 3 lib unit tests (timeline
+joint/assembly rules, model grammar round-trip + parse-time operand-kind
+refusals), 1 headless capture gate. No new crates (Cargo.lock untouched
+vs baseline bb8edf3). No kernel swap, no GUI edits.
+
+Engine facts proven by gates (not assumed):
+- face-contact zero law: AND of solids touching at a face has
+  `volume().to_bits() == 0x0` — EXACT zero, not epsilon; the touching
+  union is the exact sum. Designed box overlap AND == 2400.0 exactly.
+- assembly union is overlap-corrected, never summed: demo
+  28800 + 16000 − 2400 = 42400.000000 (raw sum 44800 printed alongside).
+- rotcomponent: rotate-about-named-caxis then translate lands the bar
+  with overlap 600.0 (1e-9 tolerance — the ~2e-16 quaternion residue
+  documented in NAMING.md M10; unrotated pairs gated at the bits).
+- determinism law: BOM + interference text byte-identical across
+  independent runs (in-process gates; cross-process
+  `physcad bom examples/m11-assembly.pcm | sha256sum` twice =
+  8d39383572593782fc30330a1e8e396e822f181f123c1cad8047989f91c838ee;
+  `physcad interference` twice =
+  b1f334d03f827c1b5b2e99c96ada0d40266daa6b272dee0a32a158f3fe05aece).
+- naming gauntlet: re-ordering component statements + assembly parts
+  (ids pinned) -> identical component keys A{id}, bit-identical body
+  volumes, identical root face-key list, byte-identical BOM text.
+- old-file compat golden: every pre-M11 example parses + evaluates +
+  (geometry-only) canonical re-emits to an identical feature table;
+  M3 volume goldens hold (bore-plate 28309.777414, torus-plate
+  9903.265535, |dev| < 1e-6).
+- joints are DATA: pinned ids survive canonical re-emit; a boolean
+  consuming a joint fails at eval time naming it; trailing joint never
+  becomes the root; suppression of jointed features hits the live-
+  consumer guard. No solver math anywhere (`fixed`/`coincident_axis`
+  evaluate to nothing — we never half-solve).
+
+E render gate (m11_capture.rs, llvmpipe/Vulkan): one `evaluate_dag_with`
+feeds all four scene items; components in their own colors prove the
+pixel file is an assembly, not a blob (blue 46038, copper 30810, green
+2196, amber 16814 px); the amber marker (exact kernel AND, 1.45x
+x/z-scaled collar +3 mm y, documented as a visibility exaggeration)
+brackets the copper lug: amber bbox >= copper lateral span with >=4 px
+margin, marker top below the lug top, and a marker-band scanline
+`blue|amber 16|copper 164|amber 16|blue`. Image committed at
+docs/m11-assembly.png (sha256 fa244c3535794926f17cfa7d682c14dc7b7613f99ef6db2be8d0792bc48ef88d;
+vision self-check: plate + copper box + hanging green box + amber
+collar around the copper base, no artifacts).
+
+What M11 does NOT claim (honest): the joint SOLVER (only the
+`fixed`/`coincident_axis` data seam ships — placing a component FROM a
+joint is M11b); GUI assembly tree / drag-place editing; interactive
+Move & Align; joint limits and motion-time collision; cross-file
+linked parts (sub-assemblies nest in-file only); interference is
+static pairwise component ANDs (no per-face clash classification,
+no tri-conditional triple checks); FM-2/`#k` component-instance
+references are unchanged from M10.
