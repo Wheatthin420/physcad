@@ -1,42 +1,78 @@
-//! M11b: the place-from-joint solver over the M11 joint data seam.
+//! M11b/M11c: the place-from-joint solver over the M11 joint data seam.
 //!
-//! Two solvable joint classes (docs/MODEL_FILE.md M11 grammar):
+//! Solvable joint classes (docs/MODEL_FILE.md M11 grammar):
 //!
 //! - `fixed(A, B)` — zero-solver path: B's placement becomes an EXACT
 //!   copy of A's placement transform (bit-identical parameters for
 //!   translation-only references; joints process in `FeatureId` order,
 //!   so a chain `fixed(A,B)`, `fixed(B,C)` propagates A's transform).
-//! - `coincident_axis(AX, AY, COMP)` — 6-DOF LM solve. The variable
+//! - `coincident_axis(AX, AY, COMP)` — 6-DOF LM. The variable
 //!   vector is one block (x, y, z, rx, ry, rz) per moved component —
 //!   `COMP`'s placement — and each joint contributes six residuals over
 //!   its component's block: direction alignment `cross(d_b, d_a)` and
 //!   point-on-line distance `cross(p_b - p_a, d_a)` between the ground
 //!   axis `AX` (world space) and axis `AY` carried in `COMP`'s
-//!   body-local space (transformed by the placement). The numerics run
-//!   through the SAME LM core the sketch solver uses
-//!   (`sketch::solver::LmSystem` / `solve_lm`: dual-number Jacobians,
-//!   damped normal equations, Cholesky, Jacobi rank report) — no new
-//!   dependencies, no second solver.
+//!   body-local space (transformed by the placement).
+//! - M11c `coincident_plane(PLA, PLB, COMP[, OFF])` — four residuals:
+//!   normal alignment `cross(n_b, n_a)` (rank 2) plus coplanarity
+//!   `dot(p_b - p_a, n_a) - flip*OFF` (rank 1): the mover keeps three
+//!   free directions (slide inside the plane, twist about the normal).
+//!   The mate is FLIP-AWARE: the operand plane orientation is pinned
+//!   at admission from the WRITTEN pose (`flip = sign(dot(R_w n_b0,
+//!   n_a))`, ±1), so the offset is measured with the operand facing
+//!   the way it was modeled and a solve never flips a plane mid-run.
+//! - M11c `distance(AX_A, AX_B, COMP, D)` — one residual: the caxis
+//!   ANCHOR point of `AX_A` (world) and the anchor of `AX_B` carried
+//!   in the body-local space sit at sphere radius `D`
+//!   (`|p_b - p_a| - D`); five directions stay free.
+//! - M11c `distance_axial(L, AX_B, COMP, D)` — one residual: the body
+//!   anchor sits at axial station `D` along the ground line `L` from
+//!   its anchor (`dot(p_b - p_a, d_L) - D`). Paired with a
+//!   `coincident_axis` over the same line it KILLS the slide DOF that
+//!   M11b could only canonically fill.
 //!
-//! Honest under-constraint: a lone coincident-axis joint has rank 4 of
-//! 6 — twist about the axis and slide along it are free. The solver
-//! reports the DOF (never a silent convergence), and applies a
-//! DETERMINISTIC canonical fill: zero net slide of the placement origin
-//! along the axis from the written pose (so a "bracket at a distance"
-//! keeps its written axial offset) and minimum-twist orientation (the
-//! pose becomes the canonical minimum-rotation map of the body axis
-//! onto the joint axis, independent of the written roll). Both fills
-//! are exact symmetries of the axis-line residuals — the line maps to
-//! itself under slide-along and twist-about — so residuals stay at the
-//! LM-converged level; they are RE-CHECKED after fill, never assumed.
-//! Multi-joint movers with leftover DOF get the honest warning but NO
-//! fill (their free direction may belong to no single joint's axis).
+//! THE LM IS THE SKETCH SOLVER'S: every class above runs through the
+//! SAME core (`sketch::solver::LmSystem` / `solve_lm`: dual-number
+//! Jacobians, damped normal equations, Cholesky, Jacobi rank report).
+//! One dense `PlacementSystem` holds ALL admitted joints as
+//! heterogeneous terms (6/4/1/1 equations each) over the shared
+//! per-mover 6-DOF blocks — no second numerics implementation.
+//!
+//! Exact where exact exists (M11c brief): a mover with exactly ONE
+//! M11c joint whose written pose is axis-aligned at `to_bits` level
+//! (zero written rotation, axis-unit normals/directions) gets its
+//! hand-closed-form pose as the LM WARM START — the core's initial
+//! residual check then short-circuits without a step, so the exact
+//! bits flow through to write-back (gated at `f64::to_bits`). LM runs
+//! for everything else, and its converged points must reproduce the
+//! hand-computed anchors to 1e-8 (gated).
+//!
+//! Honest under-constraint: every joint class has free directions
+//! (axis: slide+twist; plane: in-plane slide + twist; distance/
+//! axial: four more). The solver reports the DOF (never a silent
+//! convergence), and applies a DETERMINISTIC canonical fill on
+//! single-joint movers: axis — zero net slide + minimum twist
+//! (M11b); plane — zero net IN-PLANE slide from the written pose +
+//! minimum twist about the ground normal (with the pinned flip);
+//! distance/axial — written orientation restored about the pinned
+//! point (any rotation about the body anchor leaves the point fixed,
+//! an exact residual symmetry; the LM minimum-norm position stands).
+//! All fills are exact symmetries of their residuals and are
+//! RE-CHECKED after fill, never assumed. Multi-joint movers get a
+//! fill ONLY under the narrow M11c shared-datum law — one
+//! `coincident_axis` over line L plus `distance_axial` station
+//! joint(s) over the SAME L, where twist about L is an exact symmetry
+//! of the whole residual set (minimum-twist orientation, no slide:
+//! the station is a real constraint). Any other multi-joint mover
+//! with leftover DOF gets the honest warning but NO fill (its free
+//! direction may belong to no single joint's datum).
 //!
 //! Determinism law (brief): `SolveOptions` are pinned here (max_iter
 //! 200, tol 1e-12, the core's fixed lambda schedule), movers and joints
-//! are ordered by `FeatureId`, fills are order-free closed forms, and
-//! every float printed by `solve_text` uses fixed formatting — same
-//! input file, byte-identical output across runs (gated).
+//! are ordered by `FeatureId`, fills and exact seeds are order-free
+//! closed forms, and every float printed by `solve_text` uses fixed
+//! formatting — same input file, byte-identical output across runs
+//! (gated).
 //!
 //! Solved poses write back as `GeoNode::Placed` (rotate about the world
 //! origin by rotation vector, then translate — the grammar form of a
@@ -58,9 +94,9 @@ pub fn joint_solve_options() -> SolveOptions {
     }
 }
 
-/// Fill-stage residual gate: canonical fills are exact line
-/// symmetries, so anything past 1e-9 (mm / rad) means a fill bug or a
-/// non-coincident LM point — reported in the row, never hidden.
+/// Fill-stage residual gate: canonical fills are exact line/plane/
+/// point symmetries, so anything past 1e-9 (mm / rad) means a fill bug
+/// or a non-coincident LM point — reported in the row, never hidden.
 pub const FILL_RESIDUAL_MAX: f64 = 1e-9;
 
 // ---------------------------------------------------------------- poses
@@ -159,16 +195,119 @@ struct AxisJoint {
     db0: DVec3,
 }
 
-/// The dense LM system for all admitted coincident-axis joints (mover
-/// blocks concatenated in `FeatureId` order — determinism law).
-pub struct AxisSystem {
-    joints: Vec<AxisJoint>,
+/// One solvable M11c `coincident_plane` joint: ground plane (pa, na)
+/// world-fixed, operand plane (pb0, nb0) in the mover's body-local
+/// space, signed offset along the ground normal, and the flip pinned
+/// at admission from the WRITTEN pose (+1 operand faces +normal):
+/// the coplanarity residual is `dot(p_b - p_a, n_a) - flip*offset`,
+/// so the solve keeps the modeled facing and never flips mid-run.
+#[derive(Clone, Debug)]
+struct PlaneJoint {
+    id: FeatureId,
+    name: String,
+    comp: FeatureId,
+    a_plane_name: String,
+    pa: DVec3,
+    na: DVec3,
+    pb0: DVec3,
+    nb0: DVec3,
+    offset: f64,
+    flip: f64,
+}
+
+/// One solvable M11c `distance` joint: sphere over the two caxis
+/// anchors (`|p_b - p_a| = radius`). Anchor = a caxis' first pinned
+/// point; `AX_B`'s anchor rides in the mover's body-local space.
+#[derive(Clone, Debug)]
+struct DistanceJoint {
+    id: FeatureId,
+    name: String,
+    comp: FeatureId,
+    a_name: String,
+    pa: DVec3,
+    pb0: DVec3,
+    radius: f64,
+}
+
+/// One solvable M11c `distance_axial` joint: the body anchor pinned
+/// at axial station `axial` along the ground line (`dot(p_b - p_a,
+/// d_a) = axial`): the complement of a coincident_axis joint's point-
+/// on-line block, so together they pin the line AND the station.
+#[derive(Clone, Debug)]
+struct AxialJoint {
+    id: FeatureId,
+    name: String,
+    comp: FeatureId,
+    a_name: String,
+    pa: DVec3,
+    da: DVec3,
+    pb0: DVec3,
+    axial: f64,
+}
+
+/// A joint term admitted into the shared placement system.
+#[derive(Clone, Debug)]
+enum JointTerm {
+    Axis(AxisJoint),
+    Plane(PlaneJoint),
+    Point(DistanceJoint),
+    Axial(AxialJoint),
+}
+
+impl JointTerm {
+    fn id(&self) -> FeatureId {
+        match self {
+            JointTerm::Axis(j) => j.id,
+            JointTerm::Plane(j) => j.id,
+            JointTerm::Point(j) => j.id,
+            JointTerm::Axial(j) => j.id,
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            JointTerm::Axis(j) => &j.name,
+            JointTerm::Plane(j) => &j.name,
+            JointTerm::Point(j) => &j.name,
+            JointTerm::Axial(j) => &j.name,
+        }
+    }
+    fn comp(&self) -> FeatureId {
+        match self {
+            JointTerm::Axis(j) => j.comp,
+            JointTerm::Plane(j) => j.comp,
+            JointTerm::Point(j) => j.comp,
+            JointTerm::Axial(j) => j.comp,
+        }
+    }
+    fn kind(&self) -> JointKind {
+        match self {
+            JointTerm::Axis(_) => JointKind::CoincidentAxis,
+            JointTerm::Plane(_) => JointKind::CoincidentPlane,
+            JointTerm::Point(_) => JointKind::Distance,
+            JointTerm::Axial(_) => JointKind::DistanceAxial,
+        }
+    }
+    fn n_eq(&self) -> usize {
+        match self {
+            JointTerm::Axis(_) => 6,
+            JointTerm::Plane(_) => 4,
+            JointTerm::Point(_) | JointTerm::Axial(_) => 1,
+        }
+    }
+}
+
+/// The dense LM system for ALL admitted joints (mover blocks
+/// concatenated in `FeatureId` order — determinism law). Terms carry
+/// different equation counts (6/4/1/1); the core walks them with
+/// `term_equations`.
+pub struct PlacementSystem {
+    terms: Vec<JointTerm>,
     /// Mover components, ascending id; block k occupies columns
     /// 6k..6k+6.
     movers: Vec<FeatureId>,
 }
 
-impl AxisSystem {
+impl PlacementSystem {
     pub fn mover_cols(&self, mover: usize) -> Vec<usize> {
         (0..6).map(|k| mover * 6 + k).collect()
     }
@@ -177,6 +316,15 @@ impl AxisSystem {
             .iter()
             .position(|c| *c == comp)
             .expect("joint mover is in the block list")
+    }
+    /// First residual row index of term `t` (variable equation spans).
+    fn term_row_start(&self, t: usize) -> usize {
+        (0..t).map(|u| self.terms[u].n_eq()).sum()
+    }
+    /// Residual slice of term `t` inside a full residual vector.
+    fn term_res<'a>(&self, res: &'a [f64], t: usize) -> &'a [f64] {
+        let s = self.term_row_start(t);
+        &res[s..s + self.terms[t].n_eq()]
     }
 }
 
@@ -211,48 +359,105 @@ fn rot_apply<S: Scalar>(v: [S; 3], c: S, s1: S, s2: S, p: [S; 3]) -> [S; 3] {
     std::array::from_fn(|i| p[i] * c + cr[i] * s1 + v[i] * dot * s2)
 }
 
-impl LmSystem for AxisSystem {
+/// Body-local point `p0` mapped by the mover pose block `s` =
+/// (t, v): `R(v) p0 + t`. (Value identity of the M11b axis path's
+/// inline `pbw + t`, reused by the M11c point-carrying terms.)
+fn mapped_point<S: Scalar>(t: [S; 3], v: [S; 3], p0: DVec3) -> [S; 3] {
+    let (c, s1, s2) = rot_coeffs(v[0], v[1], v[2]);
+    let w = rot_apply(v, c, s1, s2, p0.to_array().map(S::from));
+    [w[0] + t[0], w[1] + t[1], w[2] + t[2]]
+}
+
+impl LmSystem for PlacementSystem {
     fn n_params(&self) -> usize {
         self.movers.len() * 6
     }
     fn n_terms(&self) -> usize {
-        self.joints.len()
+        self.terms.len()
     }
     fn term_slots(&self, term: usize) -> Vec<usize> {
-        self.mover_cols(self.mover_of(self.joints[term].comp))
+        self.mover_cols(self.mover_of(self.terms[term].comp()))
     }
-    fn term_equations(&self, _term: usize) -> usize {
-        6
+    fn term_equations(&self, term: usize) -> usize {
+        self.terms[term].n_eq()
     }
     fn eval_term<S: Scalar>(&self, term: usize, s: &[S]) -> Vec<S> {
-        let j = &self.joints[term];
         let t = [s[0], s[1], s[2]];
         let v = [s[3], s[4], s[5]];
-        let (c, s1, s2) = rot_coeffs(v[0], v[1], v[2]);
-        let db = rot_apply(v, c, s1, s2, j.db0.to_array().map(S::from));
-        let pbw = rot_apply(v, c, s1, s2, j.pb0.to_array().map(S::from));
-        let pb = [pbw[0] + t[0], pbw[1] + t[1], pbw[2] + t[2]];
-        // direction alignment (rank 2 near alignment — the twist
-        // direction is exactly null; reported, never hidden)
-        let (dax, day, daz) = (S::from(j.da.x), S::from(j.da.y), S::from(j.da.z));
-        let align = [
-            db[1] * daz - db[2] * day,
-            db[2] * dax - db[0] * daz,
-            db[0] * day - db[1] * dax,
-        ];
-        // point-on-line distance (rank 2 — the slide direction is
-        // exactly null; reported, never hidden)
-        let q = [
-            pb[0] - S::from(j.pa.x),
-            pb[1] - S::from(j.pa.y),
-            pb[2] - S::from(j.pa.z),
-        ];
-        let dist = [
-            q[1] * daz - q[2] * day,
-            q[2] * dax - q[0] * daz,
-            q[0] * day - q[1] * dax,
-        ];
-        [align, dist].concat()
+        match &self.terms[term] {
+            JointTerm::Axis(j) => {
+                let (c, s1, s2) = rot_coeffs(v[0], v[1], v[2]);
+                let db = rot_apply(v, c, s1, s2, j.db0.to_array().map(S::from));
+                let pbw = rot_apply(v, c, s1, s2, j.pb0.to_array().map(S::from));
+                let pb = [pbw[0] + t[0], pbw[1] + t[1], pbw[2] + t[2]];
+                // direction alignment (rank 2 near alignment — the twist
+                // direction is exactly null; reported, never hidden)
+                let (dax, day, daz) = (S::from(j.da.x), S::from(j.da.y), S::from(j.da.z));
+                let align = [
+                    db[1] * daz - db[2] * day,
+                    db[2] * dax - db[0] * daz,
+                    db[0] * day - db[1] * dax,
+                ];
+                // point-on-line distance (rank 2 — the slide direction is
+                // exactly null; reported, never hidden)
+                let q = [
+                    pb[0] - S::from(j.pa.x),
+                    pb[1] - S::from(j.pa.y),
+                    pb[2] - S::from(j.pa.z),
+                ];
+                let dist = [
+                    q[1] * daz - q[2] * day,
+                    q[2] * dax - q[0] * daz,
+                    q[0] * day - q[1] * dax,
+                ];
+                [align, dist].concat()
+            }
+            JointTerm::Plane(j) => {
+                let (c, s1, s2) = rot_coeffs(v[0], v[1], v[2]);
+                let nb = rot_apply(v, c, s1, s2, j.nb0.to_array().map(S::from));
+                let pbw = rot_apply(v, c, s1, s2, j.pb0.to_array().map(S::from));
+                let pb = [pbw[0] + t[0], pbw[1] + t[1], pbw[2] + t[2]];
+                // normal alignment (rank 2 — twist about the normal is
+                // exactly null; reported, never hidden)
+                let (nax, nay, naz) = (S::from(j.na.x), S::from(j.na.y), S::from(j.na.z));
+                let align = [
+                    nb[1] * naz - nb[2] * nay,
+                    nb[2] * nax - nb[0] * naz,
+                    nb[0] * nay - nb[1] * nax,
+                ];
+                // coplanarity along the normal, offset measured with the
+                // flip pinned at admission (never mid-solve)
+                let coplanar = (pb[0] - S::from(j.pa.x)) * nax
+                    + (pb[1] - S::from(j.pa.y)) * nay
+                    + (pb[2] - S::from(j.pa.z)) * naz
+                    - S::from(j.flip * j.offset);
+                let mut out = align.to_vec();
+                out.push(coplanar);
+                out
+            }
+            JointTerm::Point(j) => {
+                let pb = mapped_point(t, v, j.pb0);
+                let q = [
+                    pb[0] - S::from(j.pa.x),
+                    pb[1] - S::from(j.pa.y),
+                    pb[2] - S::from(j.pa.z),
+                ];
+                // |q| - radius (1e-300 floor keeps Dual sqrt differentiable
+                // at a degenerate zero lever; biases f64 by < 1e-150)
+                let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + S::from(1e-300)).sqrt_v();
+                vec![len - S::from(j.radius)]
+            }
+            JointTerm::Axial(j) => {
+                let pb = mapped_point(t, v, j.pb0);
+                let q = [
+                    pb[0] - S::from(j.pa.x),
+                    pb[1] - S::from(j.pa.y),
+                    pb[2] - S::from(j.pa.z),
+                ];
+                let d = S::from(j.da.x) * q[0] + S::from(j.da.y) * q[1] + S::from(j.da.z) * q[2];
+                vec![d - S::from(j.axial)]
+            }
+        }
     }
     fn param_labels(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -264,7 +469,7 @@ impl LmSystem for AxisSystem {
         out
     }
     fn term_labels(&self) -> Vec<String> {
-        self.joints.iter().map(|j| j.name.clone()).collect()
+        self.terms.iter().map(|j| j.name().to_string()).collect()
     }
 }
 
@@ -277,7 +482,7 @@ pub enum Outcome {
     Solved,
     /// Exact placement-transform copy (zero-solver path).
     Copied,
-    /// Not solvable in M11b shape (no component operand, operands that
+    /// Not solvable in the current shape (no component operand, operands that
     /// are not placement nodes) — carried as data, reported honestly.
     Carried,
     /// LM did not converge: the placement was NOT written back.
@@ -292,6 +497,8 @@ pub struct JointRow {
     pub a: FeatureId,
     pub b: FeatureId,
     pub comp: Option<FeatureId>,
+    /// Offset operand (mm) for the M11c kinds; 0.0 for the others.
+    pub d: f64,
     pub outcome: Outcome,
     pub iterations: usize,
     pub max_residual: f64,
@@ -321,10 +528,11 @@ pub struct PlacementRow {
 pub struct JointSolve {
     pub rows: Vec<JointRow>,
     pub placements: Vec<PlacementRow>,
-    /// Shared-core LM report over ALL admitted coincident-axis joints
-    /// (`None` when there are none — fixed-only files need no solver).
+    /// Shared-core LM report over ALL admitted joints (`None` when
+    /// there are none — fixed-only files need no solver).
     pub lm: Option<SolveReport>,
-    /// Max axis residual AFTER canonical fills (re-checked, not assumed).
+    /// Max residual (all admitted joints) AFTER canonical fills
+    /// (re-checked, not assumed).
     pub post_fill_max_residual: f64,
     pub all_solved: bool,
 }
@@ -431,6 +639,161 @@ fn canonical_fill(j: &AxisJoint, written: &Pose6, solved: &mut Pose6) {
     solved[2] = t.z;
 }
 
+/// M11c fill for a single-plane-joint mover with free slide/twist:
+/// (1) undo net IN-PLANE slide of the placement origin from the
+/// WRITTEN pose (the written in-plane position survives; the normal
+/// coordinate is the constraint), (2) twist the orientation about the
+/// ground normal through the ground point onto the minimum-twist pose
+/// carrying `nb0` onto `flip * na` (canonical, respects the pinned
+/// flip). Both are exact symmetries of the plane residuals: in-plane
+/// translation leaves alignment and coplanarity alone, rotation about
+/// the normal maps the plane to itself.
+fn plane_fill(j: &PlaneJoint, written: &Pose6, solved: &mut Pose6) {
+    let mut t = DVec3::new(solved[0], solved[1], solved[2]);
+    let t0 = DVec3::new(written[0], written[1], written[2]);
+    // (1) zero net in-plane slide (keep the normal-direction change)
+    let d = t - t0;
+    t -= d - j.na * d.dot(j.na);
+    // (2) zero net twist about the ground normal
+    let q = pose_quat(solved);
+    let phi = twist_about(q, min_twist(j.nb0.normalize(), j.na * j.flip), j.na);
+    if phi != 0.0 {
+        let qc = DQuat::from_axis_angle(j.na, phi);
+        t = j.pa + qc * (t - j.pa);
+        let (axis, ang) = (qc * q).to_axis_angle();
+        solved[3] = axis.x * ang;
+        solved[4] = axis.y * ang;
+        solved[5] = axis.z * ang;
+    }
+    solved[0] = t.x;
+    solved[1] = t.y;
+    solved[2] = t.z;
+}
+
+/// M11c fill for a single point-carrying distance joint (sphere or
+/// axial station): the point `p_b` is the constrained datum, so the
+/// canonical choice restores the WRITTEN orientation about it — the
+/// new pose pins `pb0` at exactly the LM-converged point with the
+/// written rotation, an exact residual symmetry (rotations about any
+/// line through `p_b` leave `|p_b - p_a|` and the axial station
+/// alone). The LM minimum-norm position of the point stands.
+fn keep_written_orientation(pb0: DVec3, written: &Pose6, solved: &mut Pose6) {
+    let p_b = pose_quat(solved) * pb0 + DVec3::new(solved[0], solved[1], solved[2]);
+    let q0 = pose_quat(written);
+    let t = p_b - q0 * pb0;
+    solved[0] = t.x;
+    solved[1] = t.y;
+    solved[2] = t.z;
+    solved[3] = written[3];
+    solved[4] = written[4];
+    solved[5] = written[5];
+}
+
+// ------------------------------------------------------ exact closed forms
+
+/// `v` is EXACTLY an axis unit vector (one component ±1.0 at to_bits,
+/// the other two exactly 0.0)? Returns (axis index, sign).
+fn exact_axis_unit(v: DVec3) -> Option<(usize, f64)> {
+    let a = v.to_array();
+    let k = (0..3).find(|&k| a[k] == 1.0 || a[k] == -1.0)?;
+    let others_zero = (0..3).filter(|&j| j != k).all(|j| a[j] == 0.0);
+    if others_zero { Some((k, a[k])) } else { None }
+}
+
+/// M11c exact-path gate: when a mover's single joint admits a hand
+/// closed form (zero written rotation at to_bits AND the datum
+/// directions/lever axis-aligned at to_bits), return the EXACT solved
+/// pose. It is fed to the shared LM core as the WARM START — the
+/// core's initial residual check short-circuits without a step, so
+/// the exact bits flow through solve and write-back unchanged (and
+/// any gate miss would surface as LM moving a seeded pose, never as a
+/// silent second solver).
+fn exact_single_joint_pose(term: &JointTerm, written: &Pose6) -> Option<Pose6> {
+    // The exact path covers axis-aligned written poses only.
+    if written[3] != 0.0 || written[4] != 0.0 || written[5] != 0.0 {
+        return None;
+    }
+    let mut p = *written;
+    match term {
+        // axis joints keep the M11b LM path (its anchors are pinned
+        // by the 1e-8 gates and iteration-count determinism already)
+        JointTerm::Axis(_) => None,
+        JointTerm::Plane(j) => {
+            let (k, s) = exact_axis_unit(j.na)?;
+            let (k2, s2) = exact_axis_unit(j.nb0)?;
+            if k != k2 {
+                return None; // written normals not exactly parallel: LM
+            }
+            // flip consistency: nb0 = s2*e_k, na = s*e_k (R = identity)
+            if j.flip != s * s2 {
+                return None;
+            }
+            // keep the written in-plane position; pin the normal
+            // coordinate: dot(t + pb0 - pa, na) == flip * offset
+            p[k] = j.pa[k] + j.flip * j.offset * s - j.pb0[k];
+            Some(p)
+        }
+        JointTerm::Point(j) => {
+            if j.radius < 0.0 {
+                return None;
+            }
+            // lever r = t + pb0 - pa must be EXACTLY along one axis
+            let r = DVec3::new(
+                written[0] + j.pb0.x - j.pa.x,
+                written[1] + j.pb0.y - j.pa.y,
+                written[2] + j.pb0.z - j.pa.z,
+            );
+            let (k, s) = exact_axis_unit(r / r.length())?;
+            if r.to_array().iter().filter(|c| **c != 0.0).count() != 1 {
+                return None;
+            }
+            // pin the radius along the WRITTEN side (never jump the
+            // body through the anchor: the flip is the written side)
+            p[k] = j.pa[k] + s * j.radius - j.pb0[k];
+            Some(p)
+        }
+        JointTerm::Axial(j) => {
+            let (k, s) = exact_axis_unit(j.da)?;
+            // pin the axial station; everything else written
+            p[k] = j.pa[k] + s * j.axial - j.pb0[k];
+            Some(p)
+        }
+    }
+}
+
+/// M11c twist-only fill for the narrow SHARED-DATUM multi-joint case:
+/// one `coincident_axis` over line L plus `distance_axial` joint(s)
+/// over the SAME L (component-exact operands). The whole residual set
+/// of such a mover is exactly invariant under twist about L (every
+/// row either measures the body axis onto L, distance to L, or the
+/// station along L), so the minimum-twist orientation fill from the
+/// axis joint applies. NO slide fill — the station is a real
+/// constraint. Residuals re-checked after, as always.
+fn shared_twist_fill(j: &AxisJoint, solved: &mut Pose6) {
+    let q = pose_quat(solved);
+    let phi = twist_about(q, min_twist(j.db0.normalize(), j.da), j.da);
+    if phi != 0.0 {
+        let qc = DQuat::from_axis_angle(j.da, phi);
+        let mut t = DVec3::new(solved[0], solved[1], solved[2]);
+        t = j.pa + qc * (t - j.pa);
+        let (axis, ang) = (qc * q).to_axis_angle();
+        solved[0] = t.x;
+        solved[1] = t.y;
+        solved[2] = t.z;
+        solved[3] = axis.x * ang;
+        solved[4] = axis.y * ang;
+        solved[5] = axis.z * ang;
+    }
+}
+
+/// Which fill (if any) ran on a mover — drives the honest WARN text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillKind {
+    None,
+    Single(JointKind),
+    SharedTwist,
+}
+
 // ---------------------------------------------------------------- solve
 
 /// Solve every joint in the model IN PLACE: mover placement nodes are
@@ -446,22 +809,30 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
         FeatureId,
         FeatureId,
         Option<FeatureId>,
+        f64,
     )> = m
         .graph
         .features
         .iter()
         .filter(|f| f.op.is_joint() && !f.suppressed)
         .map(|f| {
-            let GeoNode::Joint { kind, a, b, comp } = f.op else {
+            let GeoNode::Joint {
+                kind,
+                a,
+                b,
+                comp,
+                d,
+            } = f.op
+            else {
                 unreachable!("is_joint")
             };
-            (f.id, kind, a, b, comp)
+            (f.id, kind, a, b, comp, d)
         })
         .collect();
     joint_feats.sort_by_key(|(id, ..)| *id);
 
     let mut rows: Vec<JointRow> = Vec::new();
-    let mut axis_joints: Vec<AxisJoint> = Vec::new();
+    let mut terms: Vec<JointTerm> = Vec::new();
     let mut movers: Vec<FeatureId> = Vec::new();
 
     let row = |id: FeatureId,
@@ -470,6 +841,7 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                a: FeatureId,
                b: FeatureId,
                comp: Option<FeatureId>,
+               d: f64,
                outcome: Outcome,
                warn: String|
      -> JointRow {
@@ -480,6 +852,7 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
             a,
             b,
             comp,
+            d,
             outcome,
             iterations: 0,
             max_residual: 0.0,
@@ -489,16 +862,23 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
         }
     };
 
-    // 2. Admit solvable coincident_axis joints; carry the rest by name.
-    for (jid, kind, a, b, comp) in &joint_feats {
+    // 2. Admit solvable joints; carry the rest by name.
+    for (jid, kind, a, b, comp, d) in &joint_feats {
         let name = m
             .graph
             .feature(*jid)
             .map(|f| f.name.clone())
             .unwrap_or_default();
-        if *kind != JointKind::CoincidentAxis {
+        if *kind == JointKind::Fixed {
             continue; // fixed runs in the zero-solver pass below
         }
+        let kind_str = match *kind {
+            JointKind::Fixed => unreachable!("skipped above"),
+            JointKind::CoincidentAxis => "coincident_axis",
+            JointKind::CoincidentPlane => "coincident_plane",
+            JointKind::Distance => "distance",
+            JointKind::DistanceAxial => "distance_axial",
+        };
         let Some(comp) = comp else {
             rows.push(row(
                 *jid,
@@ -507,9 +887,10 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 *a,
                 *b,
                 None,
+                *d,
                 Outcome::Carried,
                 format!(
-                    "coincident_axis({a}, {b}) has no component operand — carried as data (name the component to move as the 3rd operand to solve it)"
+                    "{kind_str}({a}, {b}) has no component operand — carried as data (name the component to move as the 3rd operand to solve it)"
                 ),
             ));
             continue;
@@ -522,46 +903,126 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 *a,
                 *b,
                 Some(*comp),
+                *d,
                 Outcome::Carried,
-                format!(
-                    "coincident_axis operand 3 ({comp}) is not a placement node — carried as data"
-                ),
+                format!("{kind_str} operand 3 ({comp}) is not a placement node — carried as data"),
             ));
             continue;
         }
-        let (pa, da) = crate::csg::resolve_axis(&m.graph, &m.sketches, *a, "coincident_axis")
-            .map_err(|e| format!("joint {jid}: {}", e.0))?;
-        let (pb0, db0) = crate::csg::resolve_axis(&m.graph, &m.sketches, *b, "coincident_axis")
-            .map_err(|e| format!("joint {jid}: {}", e.0))?;
-        if !movers.contains(comp) {
-            movers.push(*comp);
-        }
-        let a_axis_name = m
+        let a_name = m
             .graph
             .feature(*a)
             .map(|f| f.name.clone())
             .unwrap_or_default();
-        axis_joints.push(AxisJoint {
-            id: *jid,
-            name,
-            comp: *comp,
-            a_axis_name,
-            pa,
-            da,
-            pb0,
-            db0,
-        });
+        match *kind {
+            JointKind::CoincidentAxis => {
+                let (pa, da) =
+                    crate::csg::resolve_axis(&m.graph, &m.sketches, *a, "coincident_axis")
+                        .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                let (pb0, db0) =
+                    crate::csg::resolve_axis(&m.graph, &m.sketches, *b, "coincident_axis")
+                        .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                terms.push(JointTerm::Axis(AxisJoint {
+                    id: *jid,
+                    name,
+                    comp: *comp,
+                    a_axis_name: a_name,
+                    pa,
+                    da,
+                    pb0,
+                    db0,
+                }));
+            }
+            JointKind::CoincidentPlane => {
+                let (pa, na) = crate::csg::resolve_plane_oriented(
+                    &m.graph,
+                    &m.sketches,
+                    *a,
+                    "coincident_plane",
+                )
+                .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                let (pb0, nb0) = crate::csg::resolve_plane_oriented(
+                    &m.graph,
+                    &m.sketches,
+                    *b,
+                    "coincident_plane",
+                )
+                .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                // FLIP PINNED at admission: the operand faces the way
+                // the WRITTEN pose has it facing (>= 0 takes the +
+                // branch, deterministic at the perpendicular knife
+                // edge). The residual then measures the offset with
+                // that facing; a solve never flips a plane mid-run.
+                let w = written_pose(&m.graph, *comp).expect("checked when admitted");
+                let flip = if (pose_quat(&w) * nb0).dot(na) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                terms.push(JointTerm::Plane(PlaneJoint {
+                    id: *jid,
+                    name,
+                    comp: *comp,
+                    a_plane_name: a_name,
+                    pa,
+                    na,
+                    pb0,
+                    nb0,
+                    offset: *d,
+                    flip,
+                }));
+            }
+            JointKind::Distance => {
+                // anchors: the caxis' first pinned point (physcad has
+                // no standalone cpoint; the caxis pins it)
+                let (pa, _da) = crate::csg::resolve_axis(&m.graph, &m.sketches, *a, "distance")
+                    .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                let (pb0, _db0) = crate::csg::resolve_axis(&m.graph, &m.sketches, *b, "distance")
+                    .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                terms.push(JointTerm::Point(DistanceJoint {
+                    id: *jid,
+                    name,
+                    comp: *comp,
+                    a_name,
+                    pa,
+                    pb0,
+                    radius: *d,
+                }));
+            }
+            JointKind::DistanceAxial => {
+                let (pa, da) =
+                    crate::csg::resolve_axis(&m.graph, &m.sketches, *a, "distance_axial")
+                        .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                let (pb0, _db0) =
+                    crate::csg::resolve_axis(&m.graph, &m.sketches, *b, "distance_axial")
+                        .map_err(|e| format!("joint {jid}: {}", e.0))?;
+                terms.push(JointTerm::Axial(AxialJoint {
+                    id: *jid,
+                    name,
+                    comp: *comp,
+                    a_name,
+                    pa,
+                    da,
+                    pb0,
+                    axial: *d,
+                }));
+            }
+            JointKind::Fixed => unreachable!("skipped above"),
+        }
+        if !movers.contains(comp) {
+            movers.push(*comp);
+        }
     }
     movers.sort();
-    axis_joints.sort_by_key(|j| j.id);
+    terms.sort_by_key(|j| j.id());
 
     // 3. One shared-core LM pass over all admitted joints.
     let opts = joint_solve_options();
     let mut lm: Option<SolveReport> = None;
     let mut post_fill_max_residual = 0.0f64;
-    if !axis_joints.is_empty() {
-        let sys = AxisSystem {
-            joints: axis_joints.clone(),
+    if !terms.is_empty() {
+        let sys = PlacementSystem {
+            terms: terms.clone(),
             movers: movers.clone(),
         };
         let written: Vec<Pose6> = movers
@@ -569,42 +1030,103 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
             .map(|c| written_pose(&m.graph, *c).expect("checked when admitted"))
             .collect();
         let mut x: Vec<f64> = written.iter().flatten().copied().collect();
+
+        // M11c exact seeds: a single-joint mover whose joint admits a
+        // closed form gets the EXACT pose as warm start; the core's
+        // initial check (max|res| <= tol at it 0) short-circuits
+        // without touching x, so the exact bits survive to write-back.
+        for (k, comp) in movers.iter().enumerate() {
+            let ts: Vec<usize> = (0..sys.terms.len())
+                .filter(|&t| sys.terms[t].comp() == *comp)
+                .collect();
+            if ts.len() == 1
+                && let Some(p) = exact_single_joint_pose(&sys.terms[ts[0]], &written[k])
+            {
+                x[6 * k..6 * k + 6].copy_from_slice(&p);
+            }
+        }
+
         let rep = solver::solve_lm(&sys, &mut x, &opts);
         let (jac, _) = solver::jacobian_sys(&sys, &x);
         let block_dof: Vec<usize> = (0..sys.movers.len())
             .map(|k| 6 - solver::block_rank(&jac, &sys.mover_cols(k)))
             .collect();
 
-        // per-joint residuals at the LM point (term spans of 6)
+        // per-joint residuals at the LM point (per-kind term spans)
         let res = solver::residuals_sys(&sys, &x);
-        let joint_ok: Vec<bool> = sys
-            .joints
-            .iter()
-            .enumerate()
-            .map(|(t, _)| {
-                res[6 * t..6 * t + 6]
+        let joint_ok: Vec<bool> = (0..sys.terms.len())
+            .map(|t| {
+                sys.term_res(&res, t)
                     .iter()
                     .fold(0.0f64, |a, v| a.max(v.abs()))
                     <= opts.tol
             })
             .collect();
 
-        // canonical fill on single-joint movers with block DOF
+        // canonical fill on movers with block DOF (single-joint: the
+        // kind's own fill; multi-joint: ONLY the narrow shared-line
+        // twist law below — otherwise the free direction may belong to
+        // no single joint's datum and no fill is honest)
+        let mut fills: Vec<FillKind> = vec![FillKind::None; movers.len()];
         for (k, comp) in movers.iter().enumerate() {
-            let js: Vec<usize> = (0..sys.joints.len())
-                .filter(|&t| sys.joints[t].comp == *comp)
+            let js: Vec<usize> = (0..sys.terms.len())
+                .filter(|&t| sys.terms[t].comp() == *comp)
                 .collect();
             if !js.iter().all(|&t| joint_ok[t]) {
                 continue; // never fill a mover that did not converge
             }
             let pose = &mut x[6 * k..6 * k + 6];
             let mut p: Pose6 = pose.try_into().expect("6 columns");
-            if js.len() == 1 && block_dof[k] > 0 {
-                canonical_fill(&sys.joints[js[0]], &written[k], &mut p);
+            if block_dof[k] > 0 {
+                if js.len() == 1 {
+                    match &sys.terms[js[0]] {
+                        JointTerm::Axis(j) => canonical_fill(j, &written[k], &mut p),
+                        JointTerm::Plane(j) => plane_fill(j, &written[k], &mut p),
+                        JointTerm::Point(j) => keep_written_orientation(j.pb0, &written[k], &mut p),
+                        JointTerm::Axial(j) => keep_written_orientation(j.pb0, &written[k], &mut p),
+                    }
+                    fills[k] = FillKind::Single(sys.terms[js[0]].kind());
+                } else {
+                    // M11c shared-datum law: exactly one axis joint over
+                    // line L and every other joint on this mover an
+                    // axial-station joint over the SAME L (component
+                    // exact) -> twist about L is an exact symmetry of
+                    // the whole residual set: minimum-twist fill, no
+                    // slide fill.
+                    let axes: Vec<usize> = js
+                        .iter()
+                        .copied()
+                        .filter(|&t| matches!(sys.terms[t], JointTerm::Axis(_)))
+                        .collect();
+                    let shares = |t: usize| -> bool {
+                        match &sys.terms[t] {
+                            JointTerm::Axial(a) => {
+                                if let JointTerm::Axis(g) = &sys.terms[axes[0]] {
+                                    a.pa.x == g.pa.x
+                                        && a.pa.y == g.pa.y
+                                        && a.pa.z == g.pa.z
+                                        && a.da.x == g.da.x
+                                        && a.da.y == g.da.y
+                                        && a.da.z == g.da.z
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        }
+                    };
+                    if axes.len() == 1
+                        && js
+                            .iter()
+                            .all(|&t| matches!(sys.terms[t], JointTerm::Axis(_)) || shares(t))
+                        && let JointTerm::Axis(j) = &sys.terms[axes[0]]
+                    {
+                        shared_twist_fill(j, &mut p);
+                        fills[k] = FillKind::SharedTwist;
+                    }
+                    // any other multi-joint shape: honest warning, NO fill
+                }
             }
-            // multi-joint movers with leftover DOF: honest warning in
-            // the row, NO fill (the free direction may belong to no
-            // single joint's axis)
             pose.copy_from_slice(&p);
         }
 
@@ -624,8 +1146,8 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
 
         // write back converged movers
         for (k, comp) in movers.iter().enumerate() {
-            let js: Vec<usize> = (0..sys.joints.len())
-                .filter(|&t| sys.joints[t].comp == *comp)
+            let js: Vec<usize> = (0..sys.terms.len())
+                .filter(|&t| sys.terms[t].comp() == *comp)
                 .collect();
             let mover_ok = js.iter().all(|&t| joint_ok[t]);
             if !mover_ok {
@@ -650,10 +1172,11 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 .map_err(|e| format!("joint solve write-back on {comp}: {e}"))?;
         }
 
-        // rows for the coincident joints
-        for (t, j) in sys.joints.iter().enumerate() {
-            let k = sys.mover_of(j.comp);
-            let maxres = res_post[6 * t..6 * t + 6]
+        // rows for the coincident/distance joints
+        for (t, j) in sys.terms.iter().enumerate() {
+            let k = sys.mover_of(j.comp());
+            let maxres = sys
+                .term_res(&res_post, t)
                 .iter()
                 .fold(0.0f64, |a, v| a.max(v.abs()));
             let outcome = if joint_ok[t] {
@@ -661,21 +1184,51 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
             } else {
                 Outcome::Unsolved
             };
-            let multi = (0..sys.joints.len())
-                .filter(|&u| sys.joints[u].comp == j.comp)
+            let multi = (0..sys.terms.len())
+                .filter(|&u| sys.terms[u].comp() == j.comp())
                 .count()
                 > 1;
+            let dof_txt = block_dof[k];
             let warn = if outcome == Outcome::Solved && block_dof[k] > 0 {
-                if multi {
-                    format!(
-                        "WARN under-constrained: dof={} on A{} — multi-joint mover: canonical fill not applied, LM minimum-norm result stands",
-                        block_dof[k], j.comp.0
-                    )
-                } else {
-                    format!(
-                        "WARN under-constrained: dof={} — slide along {} and twist about it are free; canonical fill applied: zero net slide from the written placement + minimum-twist orientation",
-                        block_dof[k], j.a_axis_name
-                    )
+                match fills[k] {
+                    FillKind::SharedTwist => {
+                        let line = sys
+                            .terms
+                            .iter()
+                            .find(|u| u.comp() == j.comp() && matches!(u, JointTerm::Axis(_)))
+                            .map(|u| match u {
+                                JointTerm::Axis(ax) => ax.a_axis_name.clone(),
+                                _ => unreachable!("matched Axis above"),
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "WARN under-constrained: dof={dof_txt} on A{} — multi-joint mover sharing ground line {line}: twist about it is free (slide is pinned by the shared axial station); minimum-twist orientation fill applied, LM minimum-norm translation stands",
+                            j.comp().0
+                        )
+                    }
+                    FillKind::None if multi => format!(
+                        "WARN under-constrained: dof={dof_txt} on A{} — multi-joint mover: canonical fill not applied, LM minimum-norm result stands",
+                        j.comp().0
+                    ),
+                    FillKind::None => String::new(), // unreachable: dof>0 always filled or multi
+                    FillKind::Single(_) => match j {
+                        JointTerm::Axis(ax) => format!(
+                            "WARN under-constrained: dof={dof_txt} — slide along {} and twist about it are free; canonical fill applied: zero net slide from the written placement + minimum-twist orientation",
+                            ax.a_axis_name
+                        ),
+                        JointTerm::Plane(pl) => format!(
+                            "WARN under-constrained: dof={dof_txt} — slide within {} and twist about its normal are free; canonical fill applied: zero net in-plane slide from the written placement + minimum-twist orientation (flip pinned by the written pose)",
+                            pl.a_plane_name
+                        ),
+                        JointTerm::Point(pj) => format!(
+                            "WARN under-constrained: dof={dof_txt} — the pinned point can move on the sphere of radius {:.6} mm about {} and the orientation is free; canonical fill applied: written orientation restored about the pinned point, LM minimum-norm position stands",
+                            pj.radius, pj.a_name
+                        ),
+                        JointTerm::Axial(aj) => format!(
+                            "WARN under-constrained: dof={dof_txt} — the pinned point can move in the plane normal to {} at its axial station and the orientation is free; canonical fill applied: written orientation restored about the pinned point, LM minimum-norm position stands",
+                            aj.a_name
+                        ),
+                    },
                 }
             } else if outcome == Outcome::Unsolved {
                 rep.message.clone()
@@ -683,18 +1236,22 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 String::new()
             };
             rows.push(JointRow {
-                id: j.id,
-                name: j.name.clone(),
-                kind: JointKind::CoincidentAxis,
-                a: match joint_feats.iter().find(|(id, ..)| *id == j.id) {
-                    Some((_, _, a, _, _)) => *a,
+                id: j.id(),
+                name: j.name().to_string(),
+                kind: j.kind(),
+                a: match joint_feats.iter().find(|(id, ..)| *id == j.id()) {
+                    Some((_, _, a, _, _, _)) => *a,
                     None => FeatureId(0),
                 },
-                b: match joint_feats.iter().find(|(id, ..)| *id == j.id) {
-                    Some((_, _, _, b, _)) => *b,
+                b: match joint_feats.iter().find(|(id, ..)| *id == j.id()) {
+                    Some((_, _, _, b, _, _)) => *b,
                     None => FeatureId(0),
                 },
-                comp: Some(j.comp),
+                comp: Some(j.comp()),
+                d: match joint_feats.iter().find(|(id, ..)| *id == j.id()) {
+                    Some((_, _, _, _, _, d)) => *d,
+                    None => 0.0,
+                },
                 outcome,
                 iterations: rep.iterations,
                 max_residual: maxres,
@@ -707,7 +1264,7 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
     }
 
     // 4. Fixed pass (zero-solver, after LM so chains copy SOLVED poses).
-    for (jid, kind, a, b, _comp) in &joint_feats {
+    for (jid, kind, a, b, _comp, _d) in &joint_feats {
         if *kind != JointKind::Fixed {
             continue;
         }
@@ -726,6 +1283,7 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 *a,
                 *b,
                 None,
+                0.0,
                 Outcome::Carried,
                 format!(
                     "fixed({a}, {b}): both operands must be placement nodes (component / rotcomponent / placed) to copy a transform — carried as data"
@@ -785,6 +1343,7 @@ pub fn solve_joints(m: &mut Model) -> Result<JointSolve, String> {
                 *a,
                 *b,
                 None,
+                0.0,
                 Outcome::Copied,
                 String::new(),
             )
@@ -864,26 +1423,34 @@ pub fn solve_text(m: &Model, file: &str) -> Result<(String, JointSolve), String>
         let kind = match r.kind {
             JointKind::Fixed => "fixed",
             JointKind::CoincidentAxis => "coincident_axis",
+            JointKind::CoincidentPlane => "coincident_plane",
+            JointKind::Distance => "distance",
+            JointKind::DistanceAxial => "distance_axial",
         };
+        // M11c kinds carry an offset operand: distance kinds always
+        // show it, coincident_plane only when nonzero (fixed fmt).
+        let with_d = matches!(r.kind, JointKind::Distance | JointKind::DistanceAxial)
+            || (r.kind == JointKind::CoincidentPlane && r.d != 0.0);
         let head = match r.comp {
+            Some(c) if with_d => format!("{kind}({}, {}, A{}, {:.6})", r.a, r.b, c.0, r.d),
             Some(c) => format!("{kind}({}, {}, A{})", r.a, r.b, c.0),
             None => format!("{kind}({}, {})", r.a, r.b),
         };
         match r.outcome {
             Outcome::Solved => out.push_str(&format!(
-                "  J{} {:<12} {head}: SOLVED iters={} rank={}/6 dof={} max|res|={:.3e}\n",
+                "  J{} {:<16} {head}: SOLVED iters={} rank={}/6 dof={} max|res|={:.3e}\n",
                 r.id.0, r.name, r.iterations, r.rank, r.dof, r.max_residual
             )),
             Outcome::Copied => out.push_str(&format!(
-                "  J{} {:<12} {head}: COPIED (zero-solver exact transform copy)\n",
+                "  J{} {:<16} {head}: COPIED (zero-solver exact transform copy)\n",
                 r.id.0, r.name
             )),
             Outcome::Carried => out.push_str(&format!(
-                "  J{} {:<12} {head}: CARRIED as data\n",
+                "  J{} {:<16} {head}: CARRIED as data\n",
                 r.id.0, r.name
             )),
             Outcome::Unsolved => out.push_str(&format!(
-                "  J{} {:<12} {head}: UNSOLVED max|res|={:.3e} (placement NOT written back)\n",
+                "  J{} {:<16} {head}: UNSOLVED max|res|={:.3e} (placement NOT written back)\n",
                 r.id.0, r.name, r.max_residual
             )),
         }
@@ -982,5 +1549,92 @@ mod tests {
                 assert!((a.to_array()[k] - b.to_array()[k]).abs() < 1e-12);
             }
         }
+    }
+
+    /// M11c unit: the EXACT closed-form seeds must satisfy their
+    /// residuals at BIT-EXACT 0.0 on clean axis-aligned data (plane
+    /// with flip and offset, sphere with pinned side, axial station).
+    /// This is the arithmetic the LM warm start seeds — if it ever
+    /// missed by an epsilon, the gates would show LM moving the pose.
+    #[test]
+    fn exact_seeds_land_on_their_own_residuals_bit_exactly() {
+        let written = [8.0, 40.0, 0.0, 0.0, 0.0, 0.0];
+        let plane = JointTerm::Plane(PlaneJoint {
+            id: FeatureId(1),
+            name: "jp".into(),
+            comp: FeatureId(2),
+            a_plane_name: "pl_g".into(),
+            pa: DVec3::new(0.0, 6.0, 0.0),
+            na: DVec3::Y,
+            pb0: DVec3::new(0.0, -5.0, 0.0),
+            nb0: -DVec3::Y, // written flipped operand
+            offset: 3.0,
+            flip: -1.0,
+        });
+        let p = exact_single_joint_pose(&plane, &written).expect("axis-aligned admits exact");
+        assert_eq!(p[1].to_bits(), 8.0f64.to_bits()); // 6 + (-1)(3)(1) + 5
+        let sys = PlacementSystem {
+            terms: vec![plane.clone()],
+            movers: vec![FeatureId(2)],
+        };
+        let res = solver::residuals_sys(&sys, &p);
+        assert_eq!(
+            res.iter().fold(0.0f64, |a, v| a.max(v.abs())).to_bits(),
+            0.0f64.to_bits(),
+            "plane exact seed: residuals exactly 0.0, got {res:?}"
+        );
+
+        let point = JointTerm::Point(DistanceJoint {
+            id: FeatureId(3),
+            name: "jd".into(),
+            comp: FeatureId(2),
+            a_name: "pt_g".into(),
+            pa: DVec3::ZERO,
+            pb0: DVec3::ZERO,
+            radius: 25.0,
+        });
+        let p = exact_single_joint_pose(&point, &[0.0, 0.0, 30.0, 0.0, 0.0, 0.0])
+            .expect("axis-aligned lever admits exact");
+        assert_eq!(p[2].to_bits(), 25.0f64.to_bits());
+        let sys = PlacementSystem {
+            terms: vec![point],
+            movers: vec![FeatureId(2)],
+        };
+        let res = solver::residuals_sys(&sys, &p);
+        assert_eq!(
+            res.iter().fold(0.0f64, |a, v| a.max(v.abs())).to_bits(),
+            0.0f64.to_bits(),
+            "sphere exact seed: residual exactly 0.0, got {res:?}"
+        );
+
+        let axial = JointTerm::Axial(AxialJoint {
+            id: FeatureId(4),
+            name: "ja".into(),
+            comp: FeatureId(2),
+            a_name: "ax_g".into(),
+            pa: DVec3::new(38.0, -20.0, 0.0),
+            da: DVec3::Y,
+            pb0: DVec3::new(0.0, -12.0, 0.0),
+            axial: 20.0,
+        });
+        let p = exact_single_joint_pose(&axial, &[37.0, 14.0, 3.0, 0.0, 0.0, 0.0])
+            .expect("axis-aligned line admits exact");
+        assert_eq!(p[1].to_bits(), 12.0f64.to_bits()); // -20 + 20 + 12
+        let sys = PlacementSystem {
+            terms: vec![axial],
+            movers: vec![FeatureId(2)],
+        };
+        let res = solver::residuals_sys(&sys, &p);
+        assert_eq!(
+            res.iter().fold(0.0f64, |a, v| a.max(v.abs())).to_bits(),
+            0.0f64.to_bits(),
+            "axial exact seed: residual exactly 0.0, got {res:?}"
+        );
+
+        // non-axis-aligned written poses NEVER take the exact path
+        assert!(
+            exact_single_joint_pose(&plane, &[0.0, 40.0, 0.0, 0.01, 0.0, 0.0]).is_none(),
+            "written rotation past exactly-zero -> LM path"
+        );
     }
 }

@@ -225,25 +225,42 @@ pub enum GeoNode {
         kind: JointKind,
         a: FeatureId,
         b: FeatureId,
-        /// M11b: for `CoincidentAxis`, the component whose placement is
-        /// the solve variable; operand `b` is then interpreted in that
-        /// component's body-local space. `None` (all pre-M11b files)
-        /// keeps the joint as pure data — the solver reports that
-        /// honestly instead of guessing a mover.
+        /// M11b: for solvable mover kinds, the component whose
+        /// placement is the solve variable; operand `b` is then
+        /// interpreted in that component's body-local space. `None`
+        /// (all pre-M11b files) keeps the joint as pure data — the
+        /// solver reports that honestly instead of guessing a mover.
         comp: Option<FeatureId>,
+        /// M11c: offset operand in mm. `CoincidentPlane`: signed
+        /// distance between the planes along the ground normal
+        /// (flip-aware: measured with the operand-plane orientation
+        /// pinned by the written pose); `Distance`: sphere radius
+        /// between the two anchor points; `DistanceAxial`: axial
+        /// station of the body anchor along the ground line from the
+        /// ground anchor point. Always 0.0 for `Fixed` and
+        /// `CoincidentAxis` (pre-M11c files never carry one).
+        d: f64,
     },
 }
 
-/// M11: the two joint classes the M11b solver understands. `Fixed`
+/// M11/M11b/M11c: the joint classes the solver understands. `Fixed`
 /// pins the second operand at an exact copy of the first operand's
 /// placement transform (everything locked); `CoincidentAxis` makes two
 /// named construction axes coincident — direction alignment plus
-/// point-on-line distance (their axis-line DOF bookkeeping lives in
-/// `joint.rs`).
+/// point-on-line distance; M11c adds `CoincidentPlane` (two named
+/// construction planes coplanar — normal alignment plus point
+/// coincidence along the normal, with a flip-aware offset),
+/// `Distance` (the two caxis ANCHOR points at a fixed sphere radius)
+/// and `DistanceAxial` (the body anchor pinned at an axial station
+/// along the ground line — the slide-killer next to a
+/// `CoincidentAxis`). Their DOF bookkeeping lives in `joint.rs`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JointKind {
     Fixed,
     CoincidentAxis,
+    CoincidentPlane,
+    Distance,
+    DistanceAxial,
 }
 
 /// How a `CPlane` is pinned. `SketchCline` resolves to the plane that
@@ -1041,6 +1058,7 @@ mod tests {
                     a: asm,
                     b: comp,
                     comp: None,
+                    d: 0.0,
                 },
             )
             .unwrap();

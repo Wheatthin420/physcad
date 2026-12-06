@@ -505,14 +505,30 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 continue;
             }
-            csg::GeoNode::Joint { kind, a, b, comp } => {
+            csg::GeoNode::Joint {
+                kind,
+                a,
+                b,
+                comp,
+                d,
+            } => {
                 let kind = match kind {
                     physcad::timeline::JointKind::Fixed => "fixed",
                     physcad::timeline::JointKind::CoincidentAxis => "coincident_axis",
+                    physcad::timeline::JointKind::CoincidentPlane => "coincident_plane",
+                    physcad::timeline::JointKind::Distance => "distance",
+                    physcad::timeline::JointKind::DistanceAxial => "distance_axial",
                 };
                 let comp = comp.map(|c| format!(", {c}")).unwrap_or_default();
+                let d = if matches!(kind, "distance" | "distance_axial")
+                    || (kind == "coincident_plane" && *d != 0.0)
+                {
+                    format!(", {d}")
+                } else {
+                    String::new()
+                };
                 println!(
-                    "  #{i:<2} {id} {name:<12} joint({kind}, {a}, {b}{comp}) [solver: physcad solve]"
+                    "  #{i:<2} {id} {name:<12} joint({kind}, {a}, {b}{comp}{d}) [solver: physcad solve]"
                 );
                 continue;
             }

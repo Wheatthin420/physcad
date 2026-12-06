@@ -333,6 +333,57 @@ pub(crate) fn resolve_axis(
     }
 }
 
+/// M11c: resolve a `CPlane` feature into an ORIENTED unit plane
+/// (point, unit normal). Unlike `resolve_plane` this does NOT
+/// sign-canonicalize: a coincident-plane joint is flip-aware, so the
+/// written operand orientation is part of the joint semantics
+/// (docs/MODEL_FILE.md M11). Shared with the joint solver.
+pub(crate) fn resolve_plane_oriented(
+    graph: &Timeline,
+    sketches: &[Sketch],
+    fid: FeatureId,
+    node: &str,
+) -> Result<(DVec3, DVec3), KernelError> {
+    let p = graph
+        .pos_of(fid)
+        .ok_or_else(|| KernelError(format!("{node}: plane operand {fid} is not defined")))?;
+    let feat = &graph.features[p];
+    let GeoNode::CPlane { plane } = &feat.op else {
+        return Err(KernelError(format!(
+            "{node}: operand {:?} is not a construction plane (cplane)",
+            feat.name
+        )));
+    };
+    if feat.suppressed {
+        return Err(KernelError(format!(
+            "{node}: construction plane {:?} is suppressed",
+            feat.name
+        )));
+    }
+    Ok(match plane {
+        crate::timeline::PlaneDef::PointNormal { p, n } => {
+            let nv = DVec3::from_array(*n);
+            if nv.length_squared() < 1e-24 {
+                return Err(KernelError(format!(
+                    "{node}: cplane {:?} has a degenerate normal",
+                    feat.name
+                )));
+            }
+            (DVec3::from_array(*p), nv.normalize())
+        }
+        crate::timeline::PlaneDef::SketchCline { sketch, cline } => {
+            let (pa, pb) = solved_line3(sketches, sketch, cline, node)?;
+            let n = (pb - pa).cross(DVec3::Z);
+            if n.length_squared() < 1e-24 {
+                return Err(KernelError(format!(
+                    "{node}: cplane from cline {cline:?} is degenerate",
+                )));
+            }
+            (pa, n.normalize())
+        }
+    })
+}
+
 /// M10-B: resolve a `CPlane` feature into its normalized analytic plane
 /// (unit normal, canonicalized so mirrored records compare identically).
 fn resolve_plane(
