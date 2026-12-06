@@ -471,13 +471,21 @@ fn assembly_window_captures_stage4_edited_solved_pose() {
         .open_pose_editor(physcad::timeline::FeatureId(6))
         .expect("blk opens");
     edit_app.set_pose_field(0, 10.0).expect("x 0 -> 10");
-    edit_app.apply_pose_edit().expect("apply writes + auto-solves");
+    edit_app
+        .apply_pose_edit()
+        .expect("apply writes + auto-solves");
     assert!(
         edit_app.status.contains("all joints converged"),
         "auto re-solve converged: {}",
         edit_app.status
     );
-    match &edit_app.model.graph.feature(physcad::timeline::FeatureId(6)).unwrap().op {
+    match &edit_app
+        .model
+        .graph
+        .feature(physcad::timeline::FeatureId(6))
+        .unwrap()
+        .op
+    {
         physcad::timeline::GeoNode::Placed {
             x,
             y,
@@ -503,7 +511,10 @@ fn assembly_window_captures_stage4_edited_solved_pose() {
     // bbox is unchanged, so the fit scale is unchanged): stage 2 and
     // stage 4 agree exactly on every other blob
     for c in ["blue", "cyan", "magenta"] {
-        assert_eq!(s2.bb[c], s4.bb[c], "unedited component {c} pixels identical");
+        assert_eq!(
+            s2.bb[c], s4.bb[c],
+            "unedited component {c} pixels identical"
+        );
     }
     // the block slid 10 mm along world X = screen horizontal (probe-
     // recorded camera law): self-calibrated by the block's own 20 mm
