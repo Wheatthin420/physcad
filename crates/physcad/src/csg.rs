@@ -277,6 +277,54 @@ fn solved_line3(
     }
 }
 
+/// M10-C: resolve a `CAxis` feature into (origin, unit direction).
+fn resolve_axis(
+    graph: &Timeline,
+    sketches: &[Sketch],
+    fid: FeatureId,
+    node: &str,
+) -> Result<(DVec3, DVec3), KernelError> {
+    let p = graph
+        .pos_of(fid)
+        .ok_or_else(|| KernelError(format!("{node}: axis operand {fid} is not defined")))?;
+    let feat = &graph.features[p];
+    let GeoNode::CAxis { axis } = &feat.op else {
+        return Err(KernelError(format!(
+            "{node}: operand {:?} is not a construction axis (caxis)",
+            feat.name
+        )));
+    };
+    if feat.suppressed {
+        return Err(KernelError(format!(
+            "{node}: construction axis {:?} is suppressed",
+            feat.name
+        )));
+    }
+    match axis {
+        crate::timeline::AxisDef::TwoPoints { a, b } => {
+            let (pa, pb) = (DVec3::from_array(*a), DVec3::from_array(*b));
+            let d = pb - pa;
+            if d.length_squared() < 1e-24 {
+                return Err(KernelError(format!(
+                    "{node}: caxis {:?} is degenerate",
+                    feat.name
+                )));
+            }
+            Ok((pa, d.normalize()))
+        }
+        crate::timeline::AxisDef::SketchCline { sketch, cline } => {
+            let (pa, pb) = solved_line3(sketches, sketch, cline, node)?;
+            let d = pb - pa;
+            if d.length_squared() < 1e-24 {
+                return Err(KernelError(format!(
+                    "{node}: caxis from cline {cline:?} is degenerate"
+                )));
+            }
+            Ok((pa, d.normalize()))
+        }
+    }
+}
+
 /// M10-B: resolve a `CPlane` feature into its normalized analytic plane
 /// (unit normal, canonicalized so mirrored records compare identically).
 fn resolve_plane(
@@ -556,6 +604,105 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                     })
                     .collect();
                 mesh_to_manifold(&m64)?
+            }
+            GeoNode::RectPattern {
+                node,
+                nx,
+                ny,
+                ux,
+                uy,
+                uz,
+                vx,
+                vy,
+                vz,
+            } => {
+                // DAG-level lattice: every instance reuses the operand's
+                // cached manifold (kernel translate) and translates its
+                // face records — NOT a copy of a post-CSG result mesh.
+                let p = pos_of(*node)?;
+                let n_inst = (*nx as u64) * (*ny as u64);
+                if *nx == 0 || *ny == 0 {
+                    return Err(KernelError(format!(
+                        "{name}: pattern counts must be >= 1 (got {nx} x {ny})"
+                    )));
+                }
+                if n_inst > 4096 {
+                    return Err(KernelError(format!(
+                        "{name}: pattern instance count {n_inst} exceeds the 4096 per-node guard"
+                    )));
+                }
+                let offs = [
+                    [ux.is_finite(), uy.is_finite(), uz.is_finite()],
+                    [vx.is_finite(), vy.is_finite(), vz.is_finite()],
+                ];
+                if offs.iter().any(|r| r.iter().any(|v| !v)) {
+                    return Err(KernelError(format!(
+                        "{name}: pattern offset vectors must be finite"
+                    )));
+                }
+                let base = get_solid(graph, &cache, p, "rectpattern")?;
+                let u = DVec3::new(*ux, *uy, *uz);
+                let v = DVec3::new(*vx, *vy, *vz);
+                let mut copies = Vec::with_capacity(n_inst as usize);
+                let mut tab = naming::FaceTable::new();
+                for i in 0..*nx {
+                    for j in 0..*ny {
+                        let t = u * i as f64 + v * j as f64;
+                        copies.push(base.translate(t.x, t.y, t.z));
+                        tab.extend(tables[p].iter().map(|r| naming::FaceRecord {
+                            surface: r.surface.translate(t),
+                            ..r.clone()
+                        }));
+                    }
+                }
+                tables[i] = tab;
+                Manifold::batch_union(&copies)
+            }
+            GeoNode::CircPattern {
+                node,
+                axis,
+                count,
+                step_deg,
+            } => {
+                let p = pos_of(*node)?;
+                if *count == 0 || *count > 4096 {
+                    return Err(KernelError(format!(
+                        "{name}: pattern count must be in 1..=4096 (got {count})"
+                    )));
+                }
+                if !step_deg.is_finite() {
+                    return Err(KernelError(format!(
+                        "{name}: pattern step angle must be finite"
+                    )));
+                }
+                let (o, d) = resolve_axis(graph, sketches, *axis, &name)?;
+                let base = get_solid(graph, &cache, p, "circpattern")?;
+                let mut copies = Vec::with_capacity(*count);
+                let mut tab = naming::FaceTable::new();
+                for k in 0..*count {
+                    let theta = (k as f64) * step_deg.to_radians();
+                    if k == 0 {
+                        copies.push(base.clone());
+                        tab.extend(tables[p].iter().cloned());
+                        continue;
+                    }
+                    // Kernel rotation about an arbitrary axis: the
+                    // column-major 4x3 affine for T(o) * R * T(-o).
+                    let q = glam::DQuat::from_axis_angle(d, theta);
+                    let m4 = glam::DMat4::from_translation(o)
+                        * glam::DMat4::from_quat(q)
+                        * glam::DMat4::from_translation(-o);
+                    let c = m4.to_cols_array();
+                    copies.push(base.transform(&[
+                        c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10], c[12], c[13], c[14],
+                    ]));
+                    tab.extend(tables[p].iter().map(|r| naming::FaceRecord {
+                        surface: r.surface.rotate(o, d, theta),
+                        ..r.clone()
+                    }));
+                }
+                tables[i] = tab;
+                Manifold::batch_union(&copies)
             }
             GeoNode::Union { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);

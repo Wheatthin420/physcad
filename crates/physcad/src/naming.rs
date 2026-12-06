@@ -185,6 +185,56 @@ impl Surface {
         }
     }
 
+    /// M10-C: rotate the surface about the axis through `o` with unit
+    /// direction `d` by `theta` radians (right-handed about d). Proper
+    /// rotations never flip a canonical plane normal's sign by
+    /// themselves; `canon_plane` re-canonicalizes deterministically.
+    pub fn rotate(&self, o: DVec3, d: DVec3, theta: f64) -> Surface {
+        debug_assert!(
+            (d.length() - 1.0).abs() < 1e-12 && theta.is_finite(),
+            "rotate: d must be unit and theta finite"
+        );
+        let q = glam::DQuat::from_axis_angle(d, theta);
+        let rot = |p: DVec3| q * (p - o) + o; // points
+        let rot_v = |v: DVec3| q * v; // free directions
+        match self.clone() {
+            Surface::Plane { n, off } => {
+                // The rotated plane has normal R n; tracking a point of
+                // the plane through the rotation gives off' = off +
+                // ((R n) - n) . o (rotation-invariant only when the axis
+                // passes through the plane's foot point).
+                let n0 = DVec3::from_array(n);
+                let nr = rot_v(n0);
+                canon_plane(nr, off + (nr - n0).dot(o))
+            }
+            Surface::Cylinder { p0, d: dd, r } => Surface::Cylinder {
+                p0: rot(DVec3::from_array(p0)).to_array(),
+                d: rot_v(DVec3::from_array(dd)).to_array(),
+                r,
+            },
+            Surface::Sphere { c, r } => Surface::Sphere {
+                c: rot(DVec3::from_array(c)).to_array(),
+                r,
+            },
+            Surface::Cone { apex, d: dd, cos_a } => Surface::Cone {
+                apex: rot(DVec3::from_array(apex)).to_array(),
+                d: rot_v(DVec3::from_array(dd)).to_array(),
+                cos_a,
+            },
+            Surface::Torus {
+                c,
+                d: dd,
+                big,
+                small,
+            } => Surface::Torus {
+                c: rot(DVec3::from_array(c)).to_array(),
+                d: rot_v(DVec3::from_array(dd)).to_array(),
+                big,
+                small,
+            },
+        }
+    }
+
     /// Distance from `p` to this surface (0 = on it).
     pub fn distance(&self, p: DVec3) -> f64 {
         match *self {
@@ -919,5 +969,73 @@ mod tests {
                 "reflect twice must be the identity (family test at {s:?})"
             );
         }
+    }
+
+    /// M10-C: `Surface::rotate` — right-handed about the axis direction,
+    /// pinned with hand-computed values including an axis origin offset
+    /// (the plane `off` shift is the easy thing to get wrong).
+    #[test]
+    fn rotate_pins_axis_math_including_offset_origin() {
+        // cylinder r=3 about +Y through (20,0,0), rotated 90 deg about
+        // the axis through o=(0,5,0) dir +Y: center -> (0,0,-20)
+        let cy = Surface::Cylinder {
+            p0: [20.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            r: 3.0,
+        }
+        .rotate(p(0.0, 5.0, 0.0), DVec3::Y, std::f64::consts::FRAC_PI_2);
+        assert!(cy.distance(p(3.0, 7.0, -20.0)) < 1e-12);
+        assert!((cy.distance(p(3.0 + 5.0, 7.0, -20.0)) - 5.0).abs() < 1e-12);
+
+        // plane x = 5, 90 deg about +Y through origin: normal +X -> -Z
+        // (the quaternion leaves a 2e-16 x-residue which canon_plane's
+        // lexicographic sign rule keeps — mirrored/rotated records
+        // compare by DISTANCE, never struct equality; MATCH_EPS dwarfs
+        // the residue). Image plane: z = -5.
+        let pl = Surface::plane(DVec3::X, p(5.0, 0.0, 0.0)).rotate(
+            DVec3::ZERO,
+            DVec3::Y,
+            std::f64::consts::FRAC_PI_2,
+        );
+        assert!(pl.distance(p(0.0, 1.0, -5.0)) < 1e-12);
+        assert!((pl.distance(p(0.0, 1.0, 5.0)) - 10.0).abs() < 1e-12);
+        // same rotation about an OFF-AXIS origin (the axis line x=10,
+        // dir +Y): the point (5,y,0) sweeps to (10,y,5), so the image is
+        // the plane z = +5: off' = off + ((R n) - n) . o = 5 - 10 = -5
+        // against the flipped normal -Z.
+        let pl2 = Surface::plane(DVec3::X, p(5.0, 0.0, 0.0)).rotate(
+            p(10.0, 0.0, 0.0),
+            DVec3::Y,
+            std::f64::consts::FRAC_PI_2,
+        );
+        assert!(pl2.distance(p(0.0, 3.0, 5.0)) < 1e-12);
+        assert!((pl2.distance(p(0.0, 3.0, -5.0)) - 10.0).abs() < 1e-12);
+
+        // sphere, cone, torus spot checks (90 deg about +Y, o = origin)
+        let sp = Surface::Sphere {
+            c: [20.0, 0.0, 0.0],
+            r: 2.0,
+        }
+        .rotate(DVec3::ZERO, DVec3::Y, std::f64::consts::FRAC_PI_2);
+        assert!(sp.distance(p(0.0, 0.0, -22.0)) < 1e-12);
+        let co = Surface::Cone {
+            apex: [0.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            cos_a: std::f64::consts::FRAC_1_SQRT_2,
+        }
+        .rotate(DVec3::ZERO, DVec3::Y, std::f64::consts::FRAC_PI_2);
+        assert!(co.distance(p(0.0, 3.0, -3.0)) < 1e-9);
+        let to = Surface::Torus {
+            c: [0.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            big: 10.0,
+            small: 2.0,
+        }
+        .rotate(DVec3::ZERO, DVec3::Y, std::f64::consts::FRAC_PI_2);
+        assert!(to.distance(p(0.0, 0.0, -12.0)) < 1e-12);
+
+        // inverse rotation is the identity
+        let back = sp.rotate(DVec3::ZERO, DVec3::Y, -std::f64::consts::FRAC_PI_2);
+        assert!(back.distance(p(22.0, 0.0, 0.0)) < 1e-12);
     }
 }

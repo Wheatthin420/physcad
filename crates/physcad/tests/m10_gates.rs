@@ -383,3 +383,287 @@ fn gate_mirror_plane_operand_validation() {
     assert!(e.0.contains("not a construction plane"), "{e}");
     assert!(e.0.contains("bore"), "error names the operand: {e}");
 }
+
+/// C: rectangular pattern on the bore-plate family — a 2x2 lattice of
+/// translated bore TOOLS cut from one plate. Exact volumes (the pattern
+/// duplicates DAG nodes: each instance reuses the operand manifold),
+/// genus 4, and every wall component answers to the single tool key at
+/// its lattice centroid.
+#[test]
+fn gate_rectpattern_bore_lattice_exact_volume_and_wall_components() {
+    let mut t = Timeline::default();
+    t.push(
+        "plate",
+        GeoNode::Box {
+            w: 60.0,
+            h: 12.0,
+            d: 40.0,
+        },
+    )
+    .unwrap(); // F1
+    let bore = t
+        .push(
+            "bore",
+            GeoNode::Cylinder {
+                r: 5.0,
+                h: 14.0,
+                segs: 96,
+            },
+        )
+        .unwrap(); // F2
+    let lattice = t
+        .push(
+            "lattice",
+            GeoNode::RectPattern {
+                node: bore,
+                nx: 2,
+                ny: 2,
+                ux: 30.0,
+                uy: 0.0,
+                uz: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                vz: 26.0,
+            },
+        )
+        .unwrap(); // F3: 4 bores at (0,0),(30,0),(0,26),(30,26) in xz
+    t.push(
+        "bores",
+        GeoNode::Move {
+            node: lattice,
+            x: -15.0,
+            y: 0.0,
+            z: -13.0,
+        },
+    )
+    .unwrap(); // F4: centers at (+/-15, 0, +/-13)
+    t.push(
+        "part",
+        GeoNode::Cut {
+            a: FeatureId(1),
+            b: FeatureId(4),
+        },
+    )
+    .unwrap();
+    let s = csg::evaluate(&t).expect("bore lattice must cut");
+    const TAU: f64 = std::f64::consts::TAU;
+    let a96 = 0.5 * 96.0 * 25.0 * (TAU / 96.0).sin();
+    let expect = 60.0 * 12.0 * 40.0 - 4.0 * a96 * 12.0;
+    assert!(
+        (s.volume_mm3 - expect).abs() < 1e-6,
+        "4x through-bore exact: got {:.9} expect {:.9}",
+        s.volume_mm3,
+        expect
+    );
+    assert_eq!(s.genus, 4, "four independent through-bores");
+    let mut walls: Vec<[f64; 3]> = Vec::new();
+    let mut other: Vec<&String> = Vec::new();
+    for f in &s.faces {
+        if f.key.starts_with("F2:wall:cyl") {
+            walls.push(f.centroid);
+        } else if f.key.contains("unmatched") || f.key.starts_with("F2:cap") {
+            other.push(&f.key);
+        }
+    }
+    assert_eq!(walls.len(), 4, "one wall component per bore: {other:?}");
+    assert!(
+        other.is_empty(),
+        "caps consumed, nothing unmatched: {other:?}"
+    );
+    // centroids must land exactly on the lattice (component sort is
+    // (x,y,z), but check as a set against the analytic lattice)
+    let want = [
+        [-15.0, 0.0, -13.0],
+        [-15.0, 0.0, 13.0],
+        [15.0, 0.0, -13.0],
+        [15.0, 0.0, 13.0],
+    ];
+    for w in &walls {
+        assert!(
+            want.iter()
+                .any(|q| (0..3).all(|k| (w[k] - q[k]).abs() < 1e-9)),
+            "wall centroid {w:?} off the lattice"
+        );
+    }
+}
+
+/// C: circular pattern — 8 slots x 45 deg about a named caxis cut from
+/// a disc. Volume matches the exact-polyhedral analytic (128-gon disc
+/// minus eight 32-gon prisms) well inside the 1e-6 RELATIVE brief bound,
+/// genus is 8, and every slot's WALL component centroid matches the
+/// analytic rotation (cos/sin) of the first instance — the naming
+/// rotation math pinned end-to-end, not just the solid.
+#[test]
+fn gate_circpattern_disc_slots_rotation_centroids_exact() {
+    let mut t = Timeline::default();
+    t.push(
+        "disc",
+        GeoNode::Cylinder {
+            r: 30.0,
+            h: 10.0,
+            segs: 128,
+        },
+    )
+    .unwrap(); // F1
+    let slot = t
+        .push(
+            "slot",
+            GeoNode::Cylinder {
+                r: 3.0,
+                h: 14.0,
+                segs: 32,
+            },
+        )
+        .unwrap(); // F2
+    let slot_at = t
+        .push(
+            "slot_at",
+            GeoNode::Move {
+                node: slot,
+                x: 20.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )
+        .unwrap(); // F3
+    let ax = t
+        .push("ax", caxis([0.0, 0.0, 0.0], [0.0, 10.0, 0.0]))
+        .unwrap(); // F4
+    t.push(
+        "ring",
+        GeoNode::CircPattern {
+            node: slot_at,
+            axis: ax,
+            count: 8,
+            step_deg: 45.0,
+        },
+    )
+    .unwrap(); // F5
+    t.push(
+        "part",
+        GeoNode::Cut {
+            a: FeatureId(1),
+            b: FeatureId(5),
+        },
+    )
+    .unwrap(); // F6
+    let s = csg::evaluate(&t).expect("slot ring must cut");
+    const TAU: f64 = std::f64::consts::TAU;
+    let a128 = 0.5 * 128.0 * 900.0 * (TAU / 128.0).sin();
+    let a32 = 0.5 * 32.0 * 9.0 * (TAU / 32.0).sin();
+    let expect = a128 * 10.0 - 8.0 * a32 * 10.0;
+    let rel = (s.volume_mm3 - expect).abs() / expect;
+    eprintln!(
+        "circpattern: V={:.9} exact={:.9} rel {rel:.3e}",
+        s.volume_mm3, expect
+    );
+    assert!(rel < 1e-6, "angular lattice volume rel dev {rel:.3e}");
+    assert_eq!(s.genus, 8, "eight through-slots");
+    let walls: Vec<&physcad::naming::NamedFace> = s
+        .faces
+        .iter()
+        .filter(|f| f.key.starts_with("F2:wall:cyl"))
+        .collect();
+    assert_eq!(walls.len(), 8, "one wall component per slot");
+    // analytic instance centers: (20 cos k*45, 0, -20 sin k*45)
+    let mut used = [false; 8];
+    for k in 0..8 {
+        let th = TAU * k as f64 / 8.0;
+        let e = [20.0 * th.cos(), 0.0, -20.0 * th.sin()];
+        let best = walls
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !used[w.component])
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.centroid[0] - e[0]).hypot(a.centroid[2] - e[2]);
+                let db = (b.centroid[0] - e[0]).hypot(b.centroid[2] - e[2]);
+                da.total_cmp(&db)
+            })
+            .expect("unused component");
+        let d = (best.1.centroid[0] - e[0])
+            .hypot(best.1.centroid[1])
+            .hypot(best.1.centroid[2] - e[2]);
+        assert!(
+            d < 1e-9,
+            "slot {} wall centroid {:?} vs analytic {e:?}: dev {d:.3e}",
+            k,
+            best.1.centroid
+        );
+        used[best.1.component] = true;
+    }
+    assert!(!s.faces.iter().any(|f| f.key.contains("unmatched")));
+}
+
+/// C: angular OVERLAP gate — four bars stepped 90 deg about +Y are two
+/// distinct bars (180/270 deg copies coincide), and their overlap is the
+/// exact central 4 x 10 x 4 block: the pattern unions, it does not sum.
+/// Volume = 2 * 1200 - 160 = 2240 exactly; genus 0 (one connected cross).
+#[test]
+fn gate_circpattern_overlap_unions_exactly_not_sums() {
+    let mut t = Timeline::default();
+    let bar = t
+        .push(
+            "bar",
+            GeoNode::Box {
+                w: 30.0,
+                h: 10.0,
+                d: 4.0,
+            },
+        )
+        .unwrap();
+    let ax = t
+        .push("ax", caxis([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+        .unwrap();
+    t.push(
+        "cross",
+        GeoNode::CircPattern {
+            node: bar,
+            axis: ax,
+            count: 4,
+            step_deg: 90.0,
+        },
+    )
+    .unwrap();
+    let s = csg::evaluate(&t).expect("cross must evaluate");
+    assert!(
+        (s.volume_mm3 - 2240.0).abs() < 1e-9,
+        "exact overlap union: {}",
+        s.volume_mm3
+    );
+    assert_eq!(s.genus, 0, "connected cross");
+    // naming honesty: coincident duplicate records tie by table order
+    // (FM-3) — every surviving face is still a F1 key, nothing unmatched.
+    assert!(!s.faces.iter().any(|f| f.key.contains("unmatched")));
+    assert!(s.faces.iter().all(|f| f.key.starts_with("F1:")));
+}
+
+/// C: axis operand validation — a circpattern pointed at a non-caxis
+/// feature fails by name.
+#[test]
+fn gate_circpattern_axis_operand_validation() {
+    let mut t = Timeline::default();
+    let bar = t.push("bar", B10).unwrap();
+    let plate = t
+        .push(
+            "plate",
+            GeoNode::Box {
+                w: 1.0,
+                h: 1.0,
+                d: 1.0,
+            },
+        )
+        .unwrap();
+    t.push(
+        "oops",
+        GeoNode::CircPattern {
+            node: bar,
+            axis: plate,
+            count: 3,
+            step_deg: 120.0,
+        },
+    )
+    .unwrap();
+    let e = csg::evaluate(&t).expect_err("circpattern over a solid axis must fail");
+    assert!(e.0.contains("not a construction axis"), "{e}");
+    assert!(e.0.contains("plate"), "error names the operand: {e}");
+}

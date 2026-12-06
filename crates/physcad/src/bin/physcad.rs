@@ -308,6 +308,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             csg::GeoNode::Move { .. } => "move",
             csg::GeoNode::Mirror { .. } => "mirror",
+            csg::GeoNode::RectPattern { .. } => "rectpattern",
+            csg::GeoNode::CircPattern { .. } => "circpattern",
             csg::GeoNode::Union { .. } => "union",
             csg::GeoNode::Cut { .. } => "cut",
             csg::GeoNode::Intersect { .. } => "intersect",

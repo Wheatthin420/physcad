@@ -136,6 +136,34 @@ pub enum GeoNode {
         node: FeatureId,
         plane: FeatureId,
     },
+    /// M10-C: rectangular pattern — an `nx` x `ny` translation lattice
+    /// of a feature node: instance (i, j) is the operand moved by
+    /// `i*u + j*v` (instance (0, 0) is the original). Duplicated at the
+    /// DAG level: every instance reuses the operand's cached kernel
+    /// manifold and face records (translated), *not* a post-CSG mesh
+    /// copy. Instances union (overlap allowed — exact union volume).
+    RectPattern {
+        node: FeatureId,
+        nx: usize,
+        ny: usize,
+        ux: f64,
+        uy: f64,
+        uz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+    },
+    /// M10-C: circular pattern — `count` copies of a feature rotated
+    /// about a named `CAxis` in steps of `step_deg` (instance 0 is the
+    /// original). DAG-level duplication like `RectPattern`; overlapping
+    /// steps are allowed and union exactly (e.g. 4 x 90 deg crossing
+    /// bars -> one exact cross).
+    CircPattern {
+        node: FeatureId,
+        axis: FeatureId,
+        count: usize,
+        step_deg: f64,
+    },
 }
 
 /// How a `CPlane` is pinned. `SketchCline` resolves to the plane that
@@ -541,6 +569,12 @@ impl Timeline {
                     node.0
                 ));
             }
+            RectPattern { node, .. } | CircPattern { node, .. } => {
+                return Err(format!(
+                    "F{fid} is a pattern; its faces belong to the patterned feature (pull F{}:<tag> instead)",
+                    node.0
+                ));
+            }
             Union { .. } | Cut { .. } | Intersect { .. } => {
                 return Err(format!(
                     "F{fid} is a boolean; boolean faces inherit the tool's key — pull the tool"
@@ -590,6 +624,8 @@ impl Timeline {
         match op {
             GeoNode::Move { node, .. } => vec![*node],
             GeoNode::Mirror { node, plane } => vec![*node, *plane],
+            GeoNode::RectPattern { node, .. } => vec![*node],
+            GeoNode::CircPattern { node, axis, .. } => vec![*node, *axis],
             GeoNode::Union { a, b } | GeoNode::Cut { a, b } | GeoNode::Intersect { a, b } => {
                 vec![*a, *b]
             }
@@ -771,5 +807,63 @@ mod tests {
         // operand-generic; mirrors arrive in M10-B to exercise it for real)
         t.set_suppressed(FeatureId(4), true).unwrap();
         t.set_suppressed(FeatureId(4), false).unwrap();
+    }
+
+    /// M10-C: pattern operands are timeline citizens like any others —
+    /// an axis defined AFTER the pattern is rejected (dependency order),
+    /// and suppressing a live pattern's axis is refused by name.
+    #[test]
+    fn pattern_operands_follow_dependency_and_consumer_rules() {
+        let mut t = Timeline::default();
+        let bore = t
+            .push(
+                "bore",
+                GeoNode::Cylinder {
+                    r: 1.0,
+                    h: 2.0,
+                    segs: 8,
+                },
+            )
+            .unwrap();
+        // axis not defined yet -> insert must refuse, not renumber
+        let e = t.insert_at(
+            1,
+            "spin",
+            None,
+            GeoNode::CircPattern {
+                node: bore,
+                axis: FeatureId(7), // nowhere
+                count: 6,
+                step_deg: 60.0,
+            },
+        );
+        assert!(e.is_err(), "undefined axis must be rejected: {e:?}");
+        let ax = t
+            .push(
+                "ax",
+                GeoNode::CAxis {
+                    axis: AxisDef::TwoPoints {
+                        a: [0.0, 0.0, 0.0],
+                        b: [0.0, 1.0, 0.0],
+                    },
+                },
+            )
+            .unwrap();
+        t.push(
+            "ring",
+            GeoNode::CircPattern {
+                node: bore,
+                axis: ax,
+                count: 6,
+                step_deg: 60.0,
+            },
+        )
+        .unwrap();
+        // live consumer: suppressing the axis is refused and names the pattern
+        let e = t
+            .set_suppressed(ax, true)
+            .expect_err("axis consumed by ring");
+        assert!(e.contains("ring"), "{e}");
+        assert!(e.contains("F3"), "message carries the consumer id: {e}");
     }
 }
