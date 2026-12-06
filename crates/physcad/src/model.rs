@@ -58,6 +58,21 @@
 //!                                             # instance (i,j) at i*u + j*v
 //!   NAME = circpattern(NODE, AXIS, N, DEG)    # N copies rotated about a
 //!                                             # named caxis, DEG apart
+//!
+//!   # --- M11: assemblies — placed components, BOM, interference ---
+//!   NAME = component(BODY, X, Y, Z)           # place a body (any solid
+//!                                             # feature, even a nested
+//!                                             # assembly) by translation
+//!   NAME = rotcomponent(BODY, AXIS, DEG, X, Y, Z)
+//!                                             # rotate about a named
+//!                                             # caxis, then translate
+//!   NAME = assembly(C1, C2, ...)              # ordered components; the
+//!                                             # assembly solid is their
+//!                                             # exact union (overlaps
+//!                                             # union, never sum)
+//!   NAME = fixed(A, B)                        # M11 seam: joint pinned
+//!                                             # as DATA (no solver yet)
+//!   NAME = coincident_axis(AXIS_A, AXIS_B)    # both must name a caxis
 //! ```
 //!
 //! The root of the solid is the LAST solid node defined (M10-A: trailing
@@ -919,6 +934,27 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 ]
             }
             "circpattern" => vec![ArgKind::Node, ArgKind::Node, ArgKind::Num, ArgKind::Num],
+            // M11: assembly placement + joint data seams.
+            "component" => vec![ArgKind::Node, ArgKind::Num, ArgKind::Num, ArgKind::Num],
+            "rotcomponent" => vec![
+                ArgKind::Node,
+                ArgKind::Node,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+            ],
+            "assembly" => {
+                if args.is_empty() {
+                    return Err(err(
+                        lineno,
+                        1,
+                        "assembly() needs >= 1 component".to_string(),
+                    ));
+                }
+                vec![ArgKind::Node; args.len()]
+            }
+            "fixed" | "coincident_axis" => vec![ArgKind::Node; 2],
             "extrude" => match args.len() {
                 2 => vec![ArgKind::Sketch, ArgKind::Num],
                 3 => vec![ArgKind::Sketch, ArgKind::Num, ArgKind::Num],
@@ -1304,6 +1340,126 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                     step_deg: vals[3],
                 }
             }
+            // M11: assembly placement + joint data seams. Operand kinds
+            // are checked at PARSE time here (same discipline as
+            // M10-B/C); eval-time guards cover programmatic timelines.
+            "component" => {
+                let f = graph.feature(ops[0]).map(|f| f.op.is_solid_operand());
+                if !matches!(f, Some(true)) {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "component(): body {:?} must be an existing solid feature",
+                            names[0]
+                        ),
+                    ));
+                }
+                GeoNode::Component {
+                    body: ops[0],
+                    x: vals[1],
+                    y: vals[2],
+                    z: vals[3],
+                }
+            }
+            "rotcomponent" => {
+                if !graph
+                    .feature(ops[0])
+                    .is_some_and(|f| f.op.is_solid_operand())
+                {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "rotcomponent(): body {:?} must be an existing solid feature",
+                            names[0]
+                        ),
+                    ));
+                }
+                if !matches!(
+                    graph.feature(ops[1]).map(|f| &f.op),
+                    Some(GeoNode::CAxis { .. })
+                ) {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "rotcomponent(): axis argument {:?} must name a caxis node",
+                            names[1]
+                        ),
+                    ));
+                }
+                GeoNode::RotComponent {
+                    body: ops[0],
+                    axis: ops[1],
+                    deg: vals[2],
+                    x: vals[3],
+                    y: vals[4],
+                    z: vals[5],
+                }
+            }
+            "assembly" => {
+                for (k, pid) in ops.iter().enumerate() {
+                    if !graph.feature(*pid).is_some_and(|f| f.op.is_component()) {
+                        return Err(err(
+                            lineno,
+                            1,
+                            format!(
+                                "assembly(): part {} ({:?}) must be a component or rotcomponent node",
+                                k + 1,
+                                names[k]
+                            ),
+                        ));
+                    }
+                }
+                GeoNode::Assembly { parts: ops.clone() }
+            }
+            "fixed" => {
+                for (k, pid) in ops.iter().enumerate() {
+                    match graph.feature(*pid).map(|f| f.op.is_solid_operand()) {
+                        Some(true) => {}
+                        _ => {
+                            return Err(err(
+                                lineno,
+                                1,
+                                format!(
+                                    "fixed(): operand {} ({:?}) must be a solid or assembly feature",
+                                    k + 1,
+                                    names[k]
+                                ),
+                            ));
+                        }
+                    }
+                }
+                GeoNode::Joint {
+                    kind: crate::timeline::JointKind::Fixed,
+                    a: ops[0],
+                    b: ops[1],
+                }
+            }
+            "coincident_axis" => {
+                for (k, pid) in ops.iter().enumerate() {
+                    if !matches!(
+                        graph.feature(*pid).map(|f| &f.op),
+                        Some(GeoNode::CAxis { .. })
+                    ) {
+                        return Err(err(
+                            lineno,
+                            1,
+                            format!(
+                                "coincident_axis(): operand {} ({:?}) must name a caxis node",
+                                k + 1,
+                                names[k]
+                            ),
+                        ));
+                    }
+                }
+                GeoNode::Joint {
+                    kind: crate::timeline::JointKind::CoincidentAxis,
+                    a: ops[0],
+                    b: ops[1],
+                }
+            }
             _ => unreachable!("signature matched above"),
         };
         let new_id = match pin {
@@ -1409,6 +1565,42 @@ pub fn canonical_pcm(m: &Model) -> Result<String, String> {
                 n_of(*axis),
                 count,
                 step_deg
+            ),
+            GeoNode::Component { body, x, y, z } => {
+                format!("component({}, {}, {}, {})", n_of(*body), x, y, z)
+            }
+            GeoNode::RotComponent {
+                body,
+                axis,
+                deg,
+                x,
+                y,
+                z,
+            } => format!(
+                "rotcomponent({}, {}, {}, {}, {}, {})",
+                n_of(*body),
+                n_of(*axis),
+                deg,
+                x,
+                y,
+                z
+            ),
+            GeoNode::Assembly { parts } => format!(
+                "assembly({})",
+                parts
+                    .iter()
+                    .map(|p| n_of(*p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            GeoNode::Joint { kind, a, b } => format!(
+                "{}({}, {})",
+                match kind {
+                    crate::timeline::JointKind::Fixed => "fixed",
+                    crate::timeline::JointKind::CoincidentAxis => "coincident_axis",
+                },
+                n_of(*a),
+                n_of(*b)
             ),
             GeoNode::Union { a, b } => format!("union({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Cut { a, b } => format!("cut({}, {})", n_of(*a), n_of(*b)),
@@ -1957,5 +2149,82 @@ part  = cut(plate, bore)
                 .msg
                 .contains("rectpattern() takes")
         );
+    }
+
+    /// M11: assembly grammar — components placed (translated + rotated),
+    /// an assembly root, joint data seams; all round-trip through
+    /// canonical re-emission, and bad operand kinds are parse-time errors.
+    #[test]
+    fn assembly_grammar_parses_evaluates_and_reemits() {
+        let src = "plate_body@1 = box(60, 12, 40)\n\
+                   lug_body@2 = box(20, 20, 20)\n\
+                   pa@3 = component(plate_body, 0, 0, 0)\n\
+                   lb1@4 = component(lug_body, 15, 10, 0)\n\
+                   lb2@5 = component(lug_body, 15, -16, 0)\n\
+                   spin@6 = caxis(0, 0, -50, 0, 0, 50)\n\
+                   lb3@7 = rotcomponent(lug_body, spin, 90, 40, 10, 0)\n\
+                   asm@8 = assembly(pa, lb1, lb2, lb3)\n\
+                   jfix@9 = fixed(lb1, pa)\n\
+                   jax@10 = coincident_axis(spin, spin)";
+        let m = parse_model(src, "a.pcm").unwrap();
+        assert_eq!(
+            m.graph.root(),
+            Some(FeatureId(8)),
+            "trailing joints are not solids"
+        );
+        let s = csg::evaluate_with(&m.graph, &m.sketches).unwrap();
+        // plate 28800 + 3 lugs 24000 - designed overlap 2400 (lb1);
+        // lb2 only touches (zero overlap), lb3 is rotated 90 about +z
+        // and lands clear: union is overlap-corrected, never summed.
+        assert!(
+            (s.volume_mm3 - (28800.0 + 24000.0 - 2400.0)).abs() < 1e-9,
+            "assembly union is exact, got {}",
+            s.volume_mm3
+        );
+        assert!(
+            !s.faces.iter().any(|f| f.key.contains("unmatched")),
+            "component faces stay name-owned: {:?}",
+            s.faces.iter().map(|f| &f.key).collect::<Vec<_>>()
+        );
+
+        // canonical re-emission round trips to the identical feature table
+        let pcm = canonical_pcm(&m).unwrap();
+        let m2 = parse_model(&pcm, "a.reemit.pcm").unwrap();
+        assert_eq!(m2.graph.features, m.graph.features);
+
+        // parse-time operand-kind refusals, each naming the verb
+        let e = parse_model(
+            "p = box(1,1,1)\nc = component(p, 0, 0, 0)\nasm = assembly(p)",
+            "e.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("assembly(): part 1"), "{e}");
+        assert!(e.msg.contains("must be a component"), "{e}");
+        let e = parse_model(
+            "c = caxis(0,0,0, 0,0,1)\nr = rotcomponent(c, c, 90, 0,0,0)",
+            "e.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("rotcomponent(): body"), "{e}");
+        let e = parse_model(
+            "p = box(1,1,1)\nc = caxis(0,0,0, 0,0,1)\nr = rotcomponent(p, p, 90, 0,0,0)",
+            "e.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("must name a caxis node"), "{e}");
+        let e = parse_model(
+            "p = box(1,1,1)\npl = cplane(0,0,0, 1,0,0)\nj = fixed(p, pl)",
+            "e.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("fixed(): operand 2"), "{e}");
+        let e = parse_model(
+            "p = box(1,1,1)\nc = caxis(0,0,0, 0,0,1)\nj = coincident_axis(p, c)",
+            "e.pcm",
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("coincident_axis(): operand 1"), "{e}");
+        let e = parse_model("asm = assembly()", "e.pcm").unwrap_err();
+        assert!(e.msg.contains("assembly() needs >= 1"), "{e}");
     }
 }

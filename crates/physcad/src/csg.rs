@@ -189,6 +189,12 @@ fn get_solid<'a>(
             graph.features[i].name
         )));
     }
+    if graph.features[i].op.is_joint() {
+        return Err(KernelError(format!(
+            "{what}: operand {:?} is a joint (M11 data seam), not a solid",
+            graph.features[i].name
+        )));
+    }
     get(cache, i)
 }
 
@@ -417,6 +423,21 @@ fn merged_table(a: &FaceTable, b: &FaceTable) -> FaceTable {
 /// shared features reuse their kernel manifold (DAG semantics). Sketch-
 /// backed features resolve their sketch by name from `sketches`.
 pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, KernelError> {
+    Ok(evaluate_dag_with(graph, sketches)?.root)
+}
+
+/// M11: every live solid's kernel manifold, exactly as cached during
+/// the root evaluation — no second tessellation (same bits). BOM and
+/// interference consume this instead of rebuilding per component.
+pub struct Evaluated {
+    pub root: Solid,
+    /// live solid features by id (construction features and M11
+    /// joints are absent; suppressed features never made it to the cache)
+    pub solids: std::collections::BTreeMap<FeatureId, Manifold>,
+}
+
+/// Evaluate the whole DAG and keep every intermediate kernel manifold.
+pub fn evaluate_dag_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Evaluated, KernelError> {
     let root = graph
         .root_pos()
         .ok_or_else(|| KernelError("empty timeline".into()))?;
@@ -448,6 +469,12 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
             // @K pin, consumer guards) but evaluates to nothing; the
             // cache slot stays None and get_solid names it if a boolean
             // or move ever tries to consume it.
+            continue;
+        }
+        if feat.op.is_joint() {
+            // M11: joints are pinned DATA (placement intent), not
+            // geometry: identity survives, nothing is evaluated. The
+            // solver step stays M11b — we never half-solve.
             continue;
         }
         let built = match &feat.op {
@@ -704,6 +731,85 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                 tables[i] = tab;
                 Manifold::batch_union(&copies)
             }
+            GeoNode::Component { body, x, y, z } => {
+                // M11: a placed component is a rigid translation of its
+                // body's cached manifold — the body is evaluated once
+                // and shared across every component that places it
+                // (BOM quantity rides that sharing).
+                let p = pos_of(*body)?;
+                let t = DVec3::new(*x, *y, *z);
+                tables[i] = tables[p]
+                    .iter()
+                    .map(|r| FaceRecord {
+                        surface: r.surface.translate(t),
+                        ..r.clone()
+                    })
+                    .collect();
+                get_solid(graph, &cache, p, "component")?.translate(*x, *y, *z)
+            }
+            GeoNode::RotComponent {
+                body,
+                axis,
+                deg,
+                x,
+                y,
+                z,
+            } => {
+                // M11: rotate about a named caxis, then translate
+                // (contract order). Same kernel-affine path as the
+                // circular pattern's rotated instances.
+                let p = pos_of(*body)?;
+                if !deg.is_finite() {
+                    return Err(KernelError(format!(
+                        "{name}: component rotation angle must be finite"
+                    )));
+                }
+                let (o, d) = resolve_axis(graph, sketches, *axis, &name)?;
+                let base = get_solid(graph, &cache, p, "rotcomponent")?;
+                let q = glam::DQuat::from_axis_angle(d, deg.to_radians());
+                let m4 = glam::DMat4::from_translation(o)
+                    * glam::DMat4::from_quat(q)
+                    * glam::DMat4::from_translation(-o);
+                let c = m4.to_cols_array();
+                let placed = base.transform(&[
+                    c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10], c[12], c[13], c[14],
+                ]);
+                let placed = placed.translate(*x, *y, *z);
+                let t = DVec3::new(*x, *y, *z);
+                tables[i] = tables[p]
+                    .iter()
+                    .map(|r| FaceRecord {
+                        surface: r.surface.rotate(o, d, deg.to_radians()).translate(t),
+                        ..r.clone()
+                    })
+                    .collect();
+                placed
+            }
+            GeoNode::Assembly { parts } => {
+                // M11: the assembly solid is the exact kernel union of
+                // its placed components — designed overlaps union
+                // exactly, never summed (M10 lattice law at assembly
+                // level). Face tables merge in declaration order
+                // (FM-3 A-first tie-break is assembly-order here).
+                if parts.is_empty() {
+                    return Err(KernelError(format!("{name}: assembly has no parts")));
+                }
+                let mut copies = Vec::with_capacity(parts.len());
+                let mut tab = naming::FaceTable::new();
+                for pid in parts {
+                    let p = pos_of(*pid)?;
+                    if !graph.features[p].op.is_component() {
+                        return Err(KernelError(format!(
+                            "{name}: part {:?} is not a component (use component() or rotcomponent())",
+                            graph.features[p].name
+                        )));
+                    }
+                    copies.push(get_solid(graph, &cache, p, "assembly")?.clone());
+                    tab.extend(tables[p].iter().cloned());
+                }
+                tables[i] = tab;
+                Manifold::batch_union(&copies)
+            }
             GeoNode::Union { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);
                 tables[i] = merged_table(&tables[pa], &tables[pb]);
@@ -725,10 +831,10 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                 let cb = get_solid(graph, &cache, pb, "intersect")?;
                 ca.intersection(cb)
             }
-            GeoNode::CPlane { .. } | GeoNode::CAxis { .. } => {
-                // unreachable: construction features are skipped by the
-                // is_construction guard above the match (M10-A)
-                unreachable!("construction geometry is never evaluated as a solid")
+            GeoNode::CPlane { .. } | GeoNode::CAxis { .. } | GeoNode::Joint { .. } => {
+                // unreachable: construction geometry and M11 joints are
+                // skipped by the guards above the match (M10-A / M11)
+                unreachable!("construction/joint features are never evaluated as solids")
             }
         };
         cache[i] = Some(built);
@@ -759,13 +865,24 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
             mesh.triangle_count()
         )));
     }
-    Ok(Solid {
-        mesh,
-        volume_mm3,
-        genus,
-        num_tri,
-        faces,
-        table: tables[root].clone(),
+    // M11: hand back the per-feature cache manifolds too (clones share
+    // kernel internals; no geometry is rebuilt).
+    let solids: std::collections::BTreeMap<FeatureId, Manifold> = graph
+        .features
+        .iter()
+        .enumerate()
+        .filter_map(|(p, f)| cache[p].clone().map(|m| (f.id, m)))
+        .collect();
+    Ok(Evaluated {
+        root: Solid {
+            mesh,
+            volume_mm3,
+            genus,
+            num_tri,
+            faces,
+            table: tables[root].clone(),
+        },
+        solids,
     })
 }
 
@@ -774,6 +891,21 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
 /// Used by the CAM simulator to build swept-tool solids.
 pub fn manifold_from_mesh64(m: &Mesh64) -> Result<Manifold, KernelError> {
     mesh_to_manifold(m)
+}
+
+/// M11: wrap a kernel manifold (e.g. the AND of two components) as a
+/// `Solid` for display/probing. No face naming: the interference
+/// marker names its participants by pair, not by face keys.
+pub fn solid_from_manifold(m: &Manifold) -> Solid {
+    let (verts, tris) = kernel_mesh_f64(m);
+    Solid {
+        mesh: display_from_kernel(&verts, &tris),
+        volume_mm3: m.volume(),
+        genus: m.genus(),
+        num_tri: m.num_tri(),
+        faces: Vec::new(),
+        table: naming::FaceTable::new(),
+    }
 }
 
 /// M7: rebuild a kernel `Manifold` from an evaluated solid's f32 display

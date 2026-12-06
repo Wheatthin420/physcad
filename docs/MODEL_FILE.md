@@ -272,3 +272,39 @@ the triangle order. Tags: box `face:±x/±y/±z`; cylinder `wall:cyl`,
 CSG adds no names: a cut's wall faces inherit the TOOL feature's keys.
 Unbindable triangles group visibly under `F0:unmatched` (CLI warning);
 they are a naming failure reported, not hidden.
+
+## M11: assemblies — components, placement, BOM, interference
+
+Assembly statements are additive: every pre-M11 file parses and evaluates
+byte-identically (pinned by `m11_gates::gate_old_files_still_parse_and_reemit_identically`).
+
+    plate_body = box(60, 12, 40)
+    lug_body   = box(20, 20, 20)
+    pa   = component(plate_body, 0, 0, 0)     # body placed by translation
+    lb1  = component(lug_body, 15, 10, 0)     # same body, second placement
+    spin = caxis(0, 0, -50, 0, 0, 50)
+    lb3  = rotcomponent(lug_body, spin, 90, 40, 10, 0)  # rotate, then translate
+    asm  = assembly(pa, lb1, lb3)             # root: exact union of parts
+    jfix = fixed(lb1, pa)                     # joint pinned as DATA (no solver)
+    jax  = coincident_axis(spin, spin)        # both operands must be caxis
+
+Rules:
+- `component(BODY, X, Y, Z)`: BODY is any solid feature — a feature-tree
+  body, a pattern, or even another `assembly` (sub-assembly nesting).
+- `rotcomponent(BODY, AXIS, DEG, X, Y, Z)`: rotate about a named
+  `caxis` first, then translate (contract order).
+- `assembly(C1, C2, ...)`: parts must be component/rotcomponent nodes,
+  defined above (dependency order like any operand). The assembly solid
+  is the exact kernel union — designed overlaps union exactly, never
+  sum (the M10 lattice law at assembly level).
+- `fixed(A, B)` / `coincident_axis(AA, AB)`: M11 seam. Joints are
+  reference-only features like construction geometry: identity, pins,
+  suppression guards — but never the root, never a boolean operand,
+  never evaluated. No solver math runs on them (that stays M11b; we
+  never half-solve). `coincident_axis` operands must name `caxis` nodes.
+
+Readouts (see `physcad bom` / `physcad interference`):
+- component keys are `A{feature id}` — deterministic like face keys
+  (docs/NAMING.md M11); BOM rows key on the shared body definition.
+- interference uses pairwise kernel AND; solids touching at a face
+  report volume exactly 0.0 (pinned law, `m11_gates`).

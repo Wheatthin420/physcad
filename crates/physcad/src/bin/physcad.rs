@@ -363,6 +363,63 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 continue;
             }
+            csg::GeoNode::Component { body, x, y, z } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} component({}, {x}, {y}, {z})",
+                    nn(*body)
+                );
+                continue;
+            }
+            csg::GeoNode::RotComponent {
+                body,
+                axis,
+                deg,
+                x,
+                y,
+                z,
+            } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} rotcomponent({}, {}, {deg} deg, {x}, {y}, {z})",
+                    nn(*body),
+                    nn(*axis)
+                );
+                continue;
+            }
+            csg::GeoNode::Assembly { parts } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} assembly({})",
+                    parts.iter().map(|p| nn(*p)).collect::<Vec<_>>().join(", ")
+                );
+                continue;
+            }
+            csg::GeoNode::Joint { kind, a, b } => {
+                let kind = match kind {
+                    physcad::timeline::JointKind::Fixed => "fixed",
+                    physcad::timeline::JointKind::CoincidentAxis => "coincident_axis",
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} joint({kind}, {a}, {b}) [data seam, no solver yet]"
+                );
+                continue;
+            }
             csg::GeoNode::Union { .. } => "union",
             csg::GeoNode::Cut { .. } => "cut",
             csg::GeoNode::Intersect { .. } => "intersect",

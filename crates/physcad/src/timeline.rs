@@ -164,6 +164,57 @@ pub enum GeoNode {
         count: usize,
         step_deg: f64,
     },
+    /// M11: one assembly component — an existing solid (`body`: a
+    /// feature-tree body, or even a nested `Assembly` for
+    /// sub-assemblies) placed by rigid translation. A component is a
+    /// solid; an `Assembly`'s parts list references components by
+    /// `FeatureId`, so placement identity is pinned like any feature.
+    Component {
+        body: FeatureId,
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    /// M11: component placement with rotation: rotate the body about a
+    /// named `CAxis` by `deg`, then translate by (x, y, z). Order is
+    /// part of the contract (rotation first, placement second).
+    RotComponent {
+        body: FeatureId,
+        axis: FeatureId,
+        deg: f64,
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    /// M11: the assembly node — an ordered list of component features.
+    /// Evaluates to the exact kernel union of its placed components
+    /// (overlaps union exactly, never summed — the M10 lattice law at
+    /// assembly level); its face table merges part records in
+    /// declaration order (A-first FM-3 tie-break, docs/NAMING.md).
+    Assembly {
+        parts: Vec<FeatureId>,
+    },
+    /// M11 seam: a joint pinned as DATA only. No solver math runs on it
+    /// yet (that stays M11b): the joint records which two features
+    /// answer to which constraint class, so placement intent survives
+    /// files, renames, and suppression guards — and the CLI readout can
+    /// show it. Reference-only like construction geometry: never the
+    /// root, never a boolean operand, never evaluated as a solid.
+    Joint {
+        kind: JointKind,
+        a: FeatureId,
+        b: FeatureId,
+    },
+}
+
+/// M11: the two joint classes pinned as data (no solver yet). `Fixed`
+/// pins `b` at its placed position relative to `a` (everything locked);
+/// `CoincidentAxis` records that two named construction axes must be
+/// made coincident (their solver step is M11b).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JointKind {
+    Fixed,
+    CoincidentAxis,
 }
 
 /// How a `CPlane` is pinned. `SketchCline` resolves to the plane that
@@ -188,6 +239,28 @@ impl GeoNode {
     /// or move operand.
     pub fn is_construction(&self) -> bool {
         matches!(self, GeoNode::CPlane { .. } | GeoNode::CAxis { .. })
+    }
+
+    /// True for M11 joints: reference-only data seams (like
+    /// construction geometry: id, name, `@K` pin, suppression, and
+    /// consumer guards, but never a solid and never an operand of one).
+    pub fn is_joint(&self) -> bool {
+        matches!(self, GeoNode::Joint { .. })
+    }
+
+    /// True for M11 placement nodes: `component` / `rotcomponent`.
+    pub fn is_component(&self) -> bool {
+        matches!(
+            self,
+            GeoNode::Component { .. } | GeoNode::RotComponent { .. }
+        )
+    }
+
+    /// True for anything a placement or joint may legitimately consume:
+    /// a real solid feature (primitive, sweep, boolean, pattern,
+    /// component, or nested assembly) — not construction, not a joint.
+    pub fn is_solid_operand(&self) -> bool {
+        !self.is_construction() && !self.is_joint()
     }
 }
 
@@ -575,6 +648,22 @@ impl Timeline {
                     node.0
                 ));
             }
+            Component { body, .. } | RotComponent { body, .. } => {
+                return Err(format!(
+                    "F{fid} is a placed component; its faces belong to the body feature (pull F{}:<tag> instead)",
+                    body.0
+                ));
+            }
+            Assembly { .. } => {
+                return Err(format!(
+                    "F{fid} is an assembly; boolean faces inherit the declaring feature — pull the component body"
+                ));
+            }
+            Joint { .. } => {
+                return Err(format!(
+                    "F{fid} is a joint (M11 data seam); it has no faces to push/pull"
+                ));
+            }
             Union { .. } | Cut { .. } | Intersect { .. } => {
                 return Err(format!(
                     "F{fid} is a boolean; boolean faces inherit the tool's key — pull the tool"
@@ -604,20 +693,21 @@ impl Timeline {
 
     /// The root solid is the LAST **live solid** feature (M8: suppressed
     /// features are skipped; M10-A: construction features are never
-    /// solids, so they never become the root; with nothing suppressed
-    /// this is the M3 last-feature convention).
+    /// solids, so they never become the root; M11: joints are
+    /// reference-only data, likewise never a root; with nothing
+    /// suppressed this is the M3 last-feature convention).
     pub fn root(&self) -> Option<FeatureId> {
         self.features
             .iter()
             .rev()
-            .find(|f| !f.suppressed && !f.op.is_construction())
+            .find(|f| !f.suppressed && !f.op.is_construction() && !f.op.is_joint())
             .map(|f| f.id)
     }
 
     pub fn root_pos(&self) -> Option<usize> {
         self.features
             .iter()
-            .rposition(|f| !f.suppressed && !f.op.is_construction())
+            .rposition(|f| !f.suppressed && !f.op.is_construction() && !f.op.is_joint())
     }
 
     fn operands(op: &GeoNode) -> Vec<FeatureId> {
@@ -629,6 +719,10 @@ impl Timeline {
             GeoNode::Union { a, b } | GeoNode::Cut { a, b } | GeoNode::Intersect { a, b } => {
                 vec![*a, *b]
             }
+            GeoNode::Component { body, .. } => vec![*body],
+            GeoNode::RotComponent { body, axis, .. } => vec![*body, *axis],
+            GeoNode::Assembly { parts } => parts.clone(),
+            GeoNode::Joint { a, b, .. } => vec![*a, *b],
             _ => vec![],
         }
     }
@@ -865,5 +959,97 @@ mod tests {
             .expect_err("axis consumed by ring");
         assert!(e.contains("ring"), "{e}");
         assert!(e.contains("F3"), "message carries the consumer id: {e}");
+    }
+
+    /// M11: joints are reference-only timeline citizens — ids, pins and
+    /// consumer guards apply (suppressing a jointed component while the
+    /// joint is live is refused), but a trailing joint never becomes the
+    /// root and a joint has nothing to push/pull.
+    #[test]
+    fn joints_are_identity_data_but_never_solids() {
+        let mut t = Timeline::default();
+        let bad = t.push(
+            "plate",
+            GeoNode::Component {
+                body: FeatureId(0),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        assert!(bad.is_err(), "component body F0 is not defined");
+        let plate = bad.unwrap_err();
+        assert!(plate.contains("F0"), "{plate}");
+        let body = t.push("body", B).unwrap();
+        let comp = t
+            .push(
+                "comp",
+                GeoNode::Component {
+                    body,
+                    x: 5.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            )
+            .unwrap();
+        let asm = t
+            .push("asm", GeoNode::Assembly { parts: vec![comp] })
+            .unwrap();
+        assert_eq!(t.root(), Some(asm));
+        let j = t
+            .push(
+                "j1",
+                GeoNode::Joint {
+                    kind: JointKind::Fixed,
+                    a: asm,
+                    b: comp,
+                },
+            )
+            .unwrap();
+        assert_eq!(t.root(), Some(asm), "trailing joint is not a solid");
+        assert!(t.feature(j).unwrap().op.is_joint());
+        // consumer guard: the joint consumes asm -> suppressing asm is
+        // refused by the joint's name
+        let e = t.set_suppressed(asm, true).expect_err("joint consumes asm");
+        assert!(e.contains("j1"), "{e}");
+        assert!(t.push_pull(&format!("F{}:face:+x", j.0), 1.0).is_err());
+        // and the component's faces answer to the BODY, not the placement
+        let e = t.push_pull(&format!("F{}:face:+x", comp.0), 1.0).unwrap_err();
+        assert!(e.contains("placed component"), "{e}");
+        assert!(
+            e.contains(&format!("F{}", body.0)),
+            "directs the pull at the body: {e}"
+        );
+    }
+
+    /// M11: assembly parts follow dependency order like any operands:
+    /// a part defined after the assembly is rejected, never renumbered.
+    #[test]
+    fn assembly_parts_follow_dependency_order() {
+        let mut t = Timeline::default();
+        let body = t.push("body", B).unwrap();
+        let comp = t
+            .push(
+                "comp",
+                GeoNode::Component {
+                    body,
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            )
+            .unwrap();
+        let e = t.insert_at(
+            1,
+            "early_asm",
+            None,
+            GeoNode::Assembly {
+                parts: vec![comp, FeatureId(99)],
+            },
+        );
+        assert!(e.is_err(), "part not yet defined / forward ref: {e:?}");
+        t.push("asm", GeoNode::Assembly { parts: vec![comp] })
+            .unwrap();
+        assert_eq!(t.root(), Some(FeatureId(3)));
     }
 }
