@@ -15,6 +15,7 @@
 | 11 | Assemblies first rung: components as placed bodies, placement, deterministic BOM, CSG interference, joints pinned as DATA | DONE | 2026-12-06 | A: `component(BODY,X,Y,Z)` / `rotcomponent(BODY,AXIS,DEG,X,Y,Z)` (rotate-about-named-caxis then translate; contract order) place any solid body incl. nested assemblies; `assembly(...)` root = exact kernel union, overlap-corrected (42400.000000 exact on the demo, never the 44800 sum); joints `fixed`/`coincident_axis` are reference-only timeline citizens (ids/pins/guards; never root, never operand, parse+eval refusals; NO solver — M11b). `.pcm` v-next strictly additive: old-file compat goldens gate (bore-plate 28309.777414, torus-plate 9903.265535, parse+evaluate+canonical re-emit tables identical). B: NAMING.md M11 section — component keys `A{id}`, body keys `B{id}`; m10-style gauntlet (`gate_component_keys_stable_under_reorder_and_retes`): re-order statements+parts → identical keys, bit-identical body volumes, identical face keys, byte-identical BOM. C: `physcad bom` — rows by shared body definition (qty = linked copies, exact f64 unit/line volumes), id order; byte-identical in-process x2 and cross-process (sha256 8d39383572593782..). D: `physcad interference` — pairwise kernel AND: designed overlap EXACT 2400.0, face-contact zero law pinned at the bits (`overlap_mm3.to_bits()==0.0`), pairs canonically id-ordered; text sha256 b1f334d03f827c1b.. E: headless capture m11_capture.rs: 4 items (plate blue A3 / biting lug copper A4 / touching lug green A5 / amber AND-marker 1.45x collar = documented visibility exaggeration of the exact 2400 mm^3 intersection); pixels blue 46038, copper 30810, green 2196, amber 16814; scanline blue|amber16|copper164|amber16|blue brackets the clash zone at the geometry's own location; vision self-check clean; docs/m11-assembly.png sha256 fa244c3535794926.. F: honest flips Components DONE, BOM DONE, Joints PARTIAL (data seam), Move-and-Align PARTIAL, Limits-and-collisions PARTIAL (static interference); ledger recount 11/32/179=222 verified row-by-row by script. m11_gates.rs 9 gates + 3 lib unit tests + 1 capture gate; 201 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11-tests.txt). No kernel/B-rep, no new crates, no GUI edits. Commits 80fd364 / 477fc49 / ed532bd / (docs). Evidence: M11 section below. |
 
 | 11b | Joint SOLVER on the two pinned kinds (solver reuse) + solve->interference composition | DONE | 2026-12-06 | A: `fixed(A,B)` zero-solver exact transform copy — bit-identity gated, chains in id order; the legacy `m11-assembly.pcm` fixed seam now solves (AND 4800.0 bits-exact). B: `coincident_axis(AX,AY,COMP)` 6-DOF LM (x,y,z,rx,ry,rz per mover, cross-product axis-line residuals, dual-number Jacobians) through the FACTORED shared core `sketch::solver::LmSystem`/`solve_lm` — one LM for sketches AND joints, no new deps (Cargo.lock byte-identical); hand-exact solved placements (translation-only 38/12/0 to 1e-8; two-joint block (10,8,10) +-90 deg Y, AND 1200 at 1e-9); under-constrained honest: dof=2 + PINNED WARN text + deterministic canonical fill (zero net slide from written pose, minimum-twist) with residuals re-checked after fill (<=1e-9); contradictions UNSOLVED, placements NOT written back; 2-operand coincident_axis CARRIED as data with reason. Grammar additive: `placed(BODY,X,Y,Z,RX,RY,RZ)` + 3-operand coincident_axis; solved movers rewritten to `placed` in place (ids/keys/body refs survive). C: `physcad solve MODEL.pcm [--out SOLVED.pcm]` = solve -> interference re-check on the SOLVED placement (AND marker + nonzero volume; nonzero exit on UNSOLVED). D: examples/m11b-solved.pcm + m11b_capture.rs side-by-side before/after: steel+copper loose LEFT, blue+green solved RIGHT; lean probe upright 3px vs tilt 68px; vision clean; docs/m11b-solved.png sha256 58c091b4315a6a88.. E: docs + honest recount (Joints/Move-and-Align/Limits-and-collisions rows deepened; ledger 11/32/179=222 unchanged — no status flips, evidence deeper); m11b_gates.rs 10 gates + 2 lib units + 1 capture gate; 214 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11b-tests.txt). Commits 47137bd / c8488dc. Evidence: M11b section below. |
+| 11c | Coincident_PLANE (offset, flip-aware) + DISTANCE (point-point sphere / point-line axial station) mates on the shared LM core; re-solve-on-edit seam | DONE | 2026-12-06 | A: `coincident_plane(PLA,PLB[,C[,OFF]])` — normal alignment cross(n_b,n_a) (rank 2) + coplanarity dot(p_b−p_a,n_a)−flip·OFF along the normal; FLIP pinned at admission from the WRITTEN operand facing (a solve never flips mid-run; offset measured along the operand's own facing — flip gate: written DOWN-facing operand + 3 mm offset hangs the block bit-exact (0,−3,0) and the designed 9 mm bite is kernel-EXACT 5400.0). dof=3 (in-plane slide x2, twist about normal) honest WARN + plane canonical fill (zero net in-plane slide + minimum twist, flip-respecting). B: `distance(A,B,C,D)` — sphere over the two caxis ANCHOR points (4-arg dispatch carve-out keeps 3-arg sketch `distance` byte-compatible; dof=5 WARN + written-orientation fill), and `distance_axial(L,AXB,C,S)` — the body anchor pinned at axial station S along the ground line: the slide-KILLER next to a coincident_axis over the same line (composed rank 5/6, dof 1 = twist; NARROW shared-line twist fill — minimum-twist only, NO slide fill, station is a real constraint; the M11b no-fill law stands for every other multi-joint shape). Exact where exact exists: axis-aligned single-joint movers take their hand closed form as the shared LM's WARM START (initial residual check short-circuits, zero steps) -> solved Placed params BIT-IDENTICAL to hand anchors (block (0,12,0), pin (20,32,28)) with bit-exact 0.0 max|res| rows; LM reproduces the composed anchor (38,12,0,0,0,0) to 1e-8. C: grammar additive + sharp (operand kinds checked at parse: cplane planes / caxis anchors / placement mover, radius >= 0, offset round-trips canonical_pcm); 2-operand coincident_plane CARRIED as data. D: re-solve-on-edit: solve -> edit driving params (plate height 12->18 WITH its top-plane cplane y 6->9; sphere radius 18->30) -> re-solve from CURRENT placements: track with BIT-EXACT numbers (block y 12->15; pin y 32->44), untouched anchors reproduce (post 1e-8), resolving a solved file is a fixed point, solve text byte-identical x2 cross-process (demo 9c9d216a.., edited 4d96dd1f.., re-solve-of-solved 0e51a527..). E: examples/m11c-mates.pcm + m11c_capture.rs BEFORE(steel/copper/amber/violet, floating) vs AFTER(blue/green/cyan/magenta, solved) side by side: 8 classes > 1200 px, before strictly left, plane silhouette gap +41 px -> contact overlap +44 px, post base at plate mid-height +/-5 px (station y=0), center-drop probes re-derive 28/28/14 mm within 25-30% of the plate-calibrated mm_py; unions exact disjoint sum 40896 (+-1e-6) before AND after, all 6 solved-pair ANDs EXACTLY +0.0 bits; docs/m11c-mates.png sha256 02e28a6f.. byte-stable x2; vision self-check clean. Docs E: MODEL_FILE/NAMING/FEATURE-PARITY deepened — Joints/Move-and-Align/Limits rows deeper, NO status flips (ledger recount 11/32/179=222, counted programmatically). m11c_gates.rs 11 gates + 1 lib unit + 1 capture gate; 227 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11c-tests.txt); Cargo.lock untouched. No kernel, no GUI, no new deps. Commits 2c68230 / 1048e74. Evidence: M11c section below. |
 
 Key survey findings that changed the ladder:
 - slvs = GPL-3.0; M4 proceeds with own LM solver unless user approves GPL.
@@ -737,3 +738,71 @@ Joints / Move-and-Align / Limits-and-collisions rows deepened (no
 status flips — ledger 11 DONE / 32 PARTIAL / 179 MISSING = 222,
 recounted programmatically). Non-claims: GUI assembly list, select-and-place
 verbs, dragging, motion/limits, mate types beyond the two.
+
+## M11c evidence (2026-12-06, plane + distance mates on the shared core; commits 2c68230 / 1048e74)
+
+Shared numerics only: `sketch::solver::LmSystem` gained heterogeneous
+terms (6/4/1/1 equations per joint kind) — sketch constraints and ALL
+five joint kinds run the same iteration, Cholesky step and Jacobi rank
+report. No second LM, no new deps (Cargo.lock byte-identical).
+
+A — coincident_plane: `gate_exact_closed_forms_survive_at_bit_identity`
+(axis-aligned written pose -> closed form seeded as LM warm start ->
+Placed params bit-identical to the hand anchor (0,12,0) and pin
+(20,32,28), row max|res| EXACTLY 0.0 bits, and the solved block-on-plate
+face contact AND is exactly +0.0 for all six pairs);
+`gate_lone_plane_joint_honest_dof3_and_warn` (dof=3 + pinned WARN text
+naming the plane and the fill); `gate_flip_aware_plane_offset_bit_exact_and_bite_exact`
+(operand written facing DOWN + offset 3 -> flip pinned -1 -> pose
+(0,-3,0) bit-exact, zero rotation preserved = never flipped, designed
+bite EXACT 5400.0); `gate_contradictory_plane_pair_unsolved_never_written_back`
+(M11b must-warn law extends to new kinds: UNSOLVED rows, placements
+bit-identical to written).
+
+B — distance kinds: sphere `|p_b - p_a| - R` over caxis ANCHOR points
+(dof=5 WARN + written-orientation fill, `gate_lone_sphere_joint_honest_dof5_and_warn`);
+axial station `dot(p_b - p_a, d_L) - S` (`gate_axis_plus_axial_composed_hand_anchor_1e_minus_8`:
+composed mover rank 5/6 dof 1 — distance_axial KILLED the slide DOF
+M11b could only canonically fill — LM anchor (38,12,0,0,0,0) to 1e-8
+including orientation after the shared-line minimum-twist fill;
+`gate_shared_line_twist_warn_pinned_text`). Exact-path unit law
+(joint.rs lib test): closed-form seeds satisfy their own residuals at
+bit-exact 0.0 before the LM ever steps.
+
+C — grammar additive: `gate_new_joint_grammar_accepts_and_rejects_sharply`
+(new tokens parse; caxis-as-plane / plane-as-anchor / non-placement
+mover / arity / negative-radius refusals name the grammar; offset
+round-trips; zero-offset plane joint keeps the 3-operand canonical
+spelling; 3-arg sketch `distance` untouched);
+`gate_two_operand_plane_carried_as_data`.
+
+D — re-solve-on-edit: `gate_resolve_on_edit_placements_track_with_exact_numbers`
+(plate height 12->18 + plane y 6->9 -> block y 12->15 BIT-exact;
+radius 18->30 -> pin y 32->44 BIT-exact; untouched post reproduces its
+LM anchor); `gate_resolving_a_solved_file_is_a_fixed_point_and_text_is_deterministic`.
+Cross-process CLI sha256 x2 this session: `physcad solve
+examples/m11c-mates.pcm` 9c9d216a5df1e1a0.. IDENTICAL x2; edited
+variant 4d96dd1fb9d4709e.. IDENTICAL x2; solve of the solved --out
+file 0e51a527bfc92b47.. IDENTICAL x2.
+
+E — capture: docs/m11c-mates.png (960x540, llvmpipe): steel 13041 /
+copper 4432 / amber 3177 / violet 2350 px LEFT of blue 10106 / green
+4002 / cyan 3013 / magenta 3162 px; plane probe before gap +41 px vs
+after overlap +44 px (block ON the plane); station probe post base at
+plate mid-height (blue center row) within 5 px; center-drop probes
+re-derive 28 mm (plane), 28 mm (station), 14 mm (sphere) within
+25-30% of the plate-silhouette mm_py = 3.01; unions exact disjoint
+sum 40896 (+-1e-6) both sides. Vision self-check clean; the purple
+column's apparent touch and the cyan hover are projection/by-design
+positions (pin is behind the plate in z; post stands beside it).
+sha256 02e28a6fe7dc2a38eb3ee7012e7442cd369fb6c62562a56629b52d8a816332fb
+(byte-stable across two process runs).
+
+E — docs: MODEL_FILE.md M11 grammar (+coincident_plane/distance/
+distance_axial, offset semantics, flip law), NAMING.md M11 section
+(new joint kinds mint no faces; solve identity law unchanged),
+FEATURE-PARITY Joints / Move-and-Align / Limits-and-collisions rows
+deepened (no status flips — ledger 11 DONE / 32 PARTIAL / 179 MISSING
+= 222, recount counted programmatically). Non-claims: GUI assembly
+list, select-and-place, dragging, motion/limits, gear/rack/limit/
+parallel/tangent mates, parent joints.

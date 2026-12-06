@@ -296,6 +296,20 @@ byte-identically (pinned by `m11_gates::gate_old_files_still_parse_and_reemit_id
                                               # the solved mover; AXIS_B
                                               # (2nd) rides in the mover's
                                               # body-local space
+    jpl  = coincident_plane(plg, plb, brk, 3.0)
+                                              # M11c: both operands must be
+                                              # cplane; 2..4 args (data form,
+                                              # mover, mover+offset mm)
+    jdp  = distance(pta, ptb, brk, 25)        # M11c: both anchors must be
+                                              # caxis (their FIRST pinned
+                                              # point is the anchor); 4 args
+                                              # exactly. (A 3-argument
+                                              # distance is a sketch
+                                              # constraint — dispatch is by
+                                              # arity, old files unaffected)
+    jda  = distance_axial(axg, spin, brk, 20) # M11c: axial station of the
+                                              # 2nd caxis anchor measured
+                                              # along the 1st caxis line
 
 Rules:
 - `component(BODY, X, Y, Z)`: BODY is any solid feature — a feature-tree
@@ -325,6 +339,30 @@ Rules:
   silent arbitrary pick; contradictory systems report UNSOLVED and are
   never written back (no half-solve, ever). The 2-operand
   coincident_axis form has no mover to solve and is carried as data.
+- M11c adds three mate kinds on the SAME solver seam (heterogeneous
+  terms over the shared LM core — one LM, no fork):
+  `coincident_plane(PLA, PLB[, C[, OFF]])` aligns the operand normals
+  (`cross(n_b, n_a)`, rank 2) and makes the planes coplanar along the
+  normal (`dot(p_b - p_a, n_a) = flip*OFF`); it is FLIP-AWARE — the
+  operand plane's facing is pinned at admission from the WRITTEN pose
+  (`flip = ±1`), so the offset is measured along the facing the model
+  wrote and a solve never flips a plane mid-run. Free DOF: in-plane
+  slide x2 + twist about the normal (dof=3, WARN + canonical fill:
+  zero net in-plane slide from the written pose + minimum twist).
+  `distance(A, B, C, D)` pins the two caxis ANCHOR points at sphere
+  radius D (`|p_b - p_a| = D`; dof=5, WARN + written-orientation
+  fill). `distance_axial(L, AXB, C, S)` pins the body anchor at axial
+  station S along the ground line L (`dot(p_b - p_a, d_L) = S`) —
+  paired with a `coincident_axis` over the same line it KILLS the
+  slide DOF (dof=1 twist remains; a narrow shared-line minimum-twist
+  fill applies, never a slide fill). For ALL of these, an
+  axis-aligned written pose on a single-joint mover takes the hand
+  closed form as the LM warm start (the core's initial check
+  short-circuits, zero steps), so the solved placement is bit-identical
+  to the hand anchor; everything else runs LM to 1e-8-class anchors.
+  `physcad solve` after a parameter edit re-solves from the CURRENT
+  placements (warm start): placements track driving edits with exact
+  numbers, and re-solving an already-solved file is a fixed point.
 
 Readouts (see `physcad bom` / `physcad interference`):
 - component keys are `A{feature id}` — deterministic like face keys

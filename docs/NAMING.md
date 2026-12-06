@@ -223,3 +223,18 @@ converge is reported UNSOLVED and its placement is NOT written back
 (no half-solve); an unsolvable shape (2-operand `coincident_axis`
 without a mover) is CARRIED as data with the reason named. The joint
 readout `[data seam, no solver yet]` became `[solver: physcad solve]`.
+
+M11c extends the solver to five kinds (`coincident_plane`,
+`distance`, `distance_axial` join `fixed`/`coincident_axis`) and the
+same naming law holds for all of them: joints mint no faces, never
+become roots, and a solve rewrites only the mover's PLACEMENT node in
+place — `A{id}` component keys, `B{id}` body keys and every face key
+survive. The new kinds' plane/anchor operands are ordinary `cplane`/
+`caxis` citizens, so their ids, renames and suppression guards keep
+answering to the declaring feature like everything else in NAMING.md;
+a solved `coincident_plane` pair whose faces coincide consumes its
+contact seam in the union (FM-1) exactly like written flush faces,
+and the face-contact zero law re-gates through the solver (M11c demo:
+all six solved-pair ANDs exactly +0.0 at the bits). 2-operand
+`coincident_plane` without a mover is CARRIED with the reason named,
+same as the axis form.
