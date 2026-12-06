@@ -143,6 +143,48 @@ impl Surface {
         }
     }
 
+    /// M10-B: mirror image of the surface through the plane with unit
+    /// normal `n` and offset `off` (`n.p = off`). Point families reflect
+    /// as q' = q - 2(n.q - off)n; directions reflect the same way
+    /// (offset drops out of differences). Planes re-canonicalize, so a
+    /// mirrored record compares and displays identically to one declared
+    /// directly on the mirrored side.
+    pub fn reflect(&self, n: DVec3, off: f64) -> Surface {
+        debug_assert!((n.length() - 1.0).abs() < 1e-12, "reflect: n must be unit");
+        let refl = |q: DVec3| q - n * (2.0 * (n.dot(q) - off));
+        let refl_v = |v: DVec3| v - n * (2.0 * n.dot(v));
+        match self.clone() {
+            Surface::Plane { n: n1, off: off1 } => {
+                // Reflect the plane equation: substituting the involution
+                // refl (its own inverse) into n1.q = off1 gives
+                // (n1 - 2(n1.n)n).q = off1 - 2*off*(n1.n).
+                let n2 = DVec3::from_array(n1) - n * (2.0 * n.dot(DVec3::from_array(n1)));
+                let off2 = off1 - 2.0 * off * n.dot(DVec3::from_array(n1));
+                canon_plane(n2, off2)
+            }
+            Surface::Cylinder { p0, d, r } => Surface::Cylinder {
+                p0: refl(DVec3::from_array(p0)).to_array(),
+                d: refl_v(DVec3::from_array(d)).to_array(),
+                r,
+            },
+            Surface::Sphere { c, r } => Surface::Sphere {
+                c: refl(DVec3::from_array(c)).to_array(),
+                r,
+            },
+            Surface::Cone { apex, d, cos_a } => Surface::Cone {
+                apex: refl(DVec3::from_array(apex)).to_array(),
+                d: refl_v(DVec3::from_array(d)).to_array(),
+                cos_a,
+            },
+            Surface::Torus { c, d, big, small } => Surface::Torus {
+                c: refl(DVec3::from_array(c)).to_array(),
+                d: refl_v(DVec3::from_array(d)).to_array(),
+                big,
+                small,
+            },
+        }
+    }
+
     /// Distance from `p` to this surface (0 = on it).
     pub fn distance(&self, p: DVec3) -> f64 {
         match *self {
@@ -781,5 +823,101 @@ mod tests {
         assert!(rs[0].surface.distance(p(0.0, 3.0, 5.0)) < 1e-12);
         assert!(rs[1].surface.distance(p(3.0, -6.0, 0.0)) < 1e-12);
         assert!(rs[2].surface.distance(p(3.0, 6.0, 0.0)) < 1e-12);
+    }
+
+    /// M10-B: `Surface::reflect` — every family through the plane y = 3,
+    /// spot-checked against hand-computed mirror geometry, plus the
+    /// involution law (reflect twice == identity) that makes a mirrored
+    /// mirror re-identify onto the ORIGINAL surfaces.
+    #[test]
+    fn reflect_moves_every_family_and_is_an_involution() {
+        let (n, off) = (DVec3::Y, 3.0);
+
+        // plane y=0 -> y=6 (canonical +Y preserved)
+        let pl = Surface::plane(DVec3::Y, p(0.0, 0.0, 0.0)).reflect(n, off);
+        assert!(pl.distance(p(1.0, 6.0, -2.0)) < 1e-12);
+        // plane through the mirror plane itself stays put
+        let fixed = Surface::plane(DVec3::Y, p(0.0, 3.0, 0.0)).reflect(n, off);
+        assert!(fixed.distance(p(5.0, 3.0, -1.0)) < 1e-12);
+
+        // cylinder around +Y at (5,0,0): center moves to y=6, direction
+        // flips to -Y; surface point (7,2,0) (radius 2 off the axis)
+        let cy = Surface::Cylinder {
+            p0: [5.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            r: 2.0,
+        }
+        .reflect(n, off);
+        assert!(cy.distance(p(7.0, 2.0, 0.0)) < 1e-12);
+        assert!((cy.distance(p(9.0, 2.0, 0.0)) - 2.0).abs() < 1e-12);
+
+        // sphere c=(0,0,0) r=2 -> c=(0,6,0)
+        let sp = Surface::Sphere {
+            c: [0.0, 0.0, 0.0],
+            r: 2.0,
+        }
+        .reflect(n, off);
+        assert!(sp.distance(p(0.0, 8.0, 0.0)) < 1e-12);
+
+        // cone apex (0,0,0) about +Y -> apex (0,6,0) about -Y
+        let co = Surface::Cone {
+            apex: [0.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            cos_a: std::f64::consts::FRAC_1_SQRT_2,
+        }
+        .reflect(n, off);
+        assert!(co.distance(p(1.0, 5.0, 0.0)).abs() < 1e-9);
+
+        // torus about +Y -> center (0,6,0), axis -Y (surface set identical
+        // about the center line, so the spot is on the outer equator)
+        let to = Surface::Torus {
+            c: [0.0, 0.0, 0.0],
+            d: [0.0, 1.0, 0.0],
+            big: 10.0,
+            small: 2.0,
+        }
+        .reflect(n, off);
+        assert!(to.distance(p(12.0, 6.0, 0.0)) < 1e-12);
+        assert!(to.distance(p(10.0, 8.0, 0.0)) < 1e-12);
+
+        // involution: reflecting twice returns each surface to where its
+        // distance test says it started (f64 rounding only).
+        let samples = [
+            p(1.0, 6.0, -2.0),
+            p(7.0, 2.0, 0.0),
+            p(0.0, 8.0, 0.0),
+            p(1.0, 5.0, 0.0),
+            p(12.0, 6.0, 0.0),
+        ];
+        let originals = [
+            Surface::plane(DVec3::Y, p(0.0, 0.0, 0.0)),
+            Surface::Cylinder {
+                p0: [5.0, 0.0, 0.0],
+                d: [0.0, 1.0, 0.0],
+                r: 2.0,
+            },
+            Surface::Sphere {
+                c: [0.0, 0.0, 0.0],
+                r: 2.0,
+            },
+            Surface::Cone {
+                apex: [0.0, 0.0, 0.0],
+                d: [0.0, 1.0, 0.0],
+                cos_a: std::f64::consts::FRAC_1_SQRT_2,
+            },
+            Surface::Torus {
+                c: [0.0, 0.0, 0.0],
+                d: [0.0, 1.0, 0.0],
+                big: 10.0,
+                small: 2.0,
+            },
+        ];
+        for (s2, s) in originals.iter().zip(samples.iter()) {
+            let twice = s2.reflect(n, off).reflect(n, off);
+            assert!(
+                (twice.distance(*s) - s2.distance(*s)).abs() < 1e-9,
+                "reflect twice must be the identity (family test at {s:?})"
+            );
+        }
     }
 }

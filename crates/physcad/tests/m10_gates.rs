@@ -65,3 +65,321 @@ fn construction_never_root_and_rejected_as_boolean_operand() {
     let s = csg::evaluate(&t2).expect("solid-only evaluation");
     assert!((s.volume_mm3 - 1000.0).abs() < 1e-9);
 }
+
+/// B: mirror through a cplane — touching-box mirror merges into one
+/// exact 2x-volume box (union-vs-merge semantics on a symmetric part),
+/// the mirrored mesh passed the closed-manifold audit inside evaluate
+/// (any winding bug fails loudly there), and mirrored faces keep the
+/// ORIGINAL feature's keys as deterministic `#k` components.
+#[test]
+fn gate_mirror_touching_boxes_exact_double() {
+    let mut t = Timeline::default();
+    let cube = t.push("cube", B10).unwrap(); // F1: 10^3 centered
+    let right = t
+        .push(
+            "right",
+            GeoNode::Move {
+                node: cube,
+                x: 5.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ) // x in [0,10]
+        .unwrap();
+    let sym = t
+        .push("sym", cplane([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+        .unwrap();
+    let left = t
+        .push(
+            "left",
+            GeoNode::Mirror {
+                node: right,
+                plane: sym,
+            },
+        ) // x in [-10,0]
+        .unwrap();
+    t.push("pair", GeoNode::Union { a: right, b: left })
+        .unwrap();
+    let s = csg::evaluate(&t).expect("mirror must evaluate");
+    assert!((s.volume_mm3 - 2000.0).abs() < 1e-9, "exact double volume");
+    assert_eq!(s.genus, 0, "touching boxes merge into one box");
+
+    // The mirror mints no names: both halves answer to the cube F1.
+    // The seam plane x=0 (face:-x) is consumed (FM-1); face:+x resolves
+    // to two disconnected components sorted by centroid (FM-2), while
+    // the top/bottom/side walls JOIN across the merge seam into single
+    // connected faces — components follow mesh connectivity, not
+    // feature bookkeeping.
+    let keys: Vec<&str> = s.faces.iter().map(|f| f.key.as_str()).collect();
+    assert!(
+        !keys.iter().any(|k| k.contains("face:-x")),
+        "seam faces must be consumed: {keys:?}"
+    );
+    assert_eq!(
+        keys,
+        vec![
+            "F1:face:+x#0",
+            "F1:face:+x#1",
+            "F1:face:+y",
+            "F1:face:+z",
+            "F1:face:-y",
+            "F1:face:-z",
+        ]
+    );
+    assert!(!keys.iter().any(|k| k.contains("unmatched")));
+    let plus_x = s.face("F1:face:+x").expect("first +x component");
+    assert!(
+        (plus_x.centroid[0] + 10.0).abs() < 1e-9,
+        "component #0 is the mirrored side: {:?}",
+        plus_x.centroid
+    );
+}
+
+/// B: mirror of a BOOLEAN TOOL — a second bore is the mirror image of
+/// the first; the cut's walls answer to the tool feature with two
+/// components at exactly mirrored centroids, and the through-cut volume
+/// is the exact-polyhedral double bore.
+#[test]
+fn gate_mirror_bore_tool_walls_are_components_of_the_tool_key() {
+    let mut t = Timeline::default();
+    t.push(
+        "plate",
+        GeoNode::Box {
+            w: 40.0,
+            h: 10.0,
+            d: 20.0,
+        },
+    )
+    .unwrap();
+    let bore = t
+        .push(
+            "bore",
+            GeoNode::Cylinder {
+                r: 3.0,
+                h: 14.0,
+                segs: 64,
+            },
+        )
+        .unwrap();
+    let bore_r = t
+        .push(
+            "bore_r",
+            GeoNode::Move {
+                node: bore,
+                x: 10.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )
+        .unwrap();
+    let sym = t
+        .push("sym", cplane([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+        .unwrap();
+    let bore_l = t
+        .push(
+            "bore_l",
+            GeoNode::Mirror {
+                node: bore_r,
+                plane: sym,
+            },
+        )
+        .unwrap();
+    let bores = t
+        .push(
+            "bores",
+            GeoNode::Union {
+                a: bore_r,
+                b: bore_l,
+            },
+        )
+        .unwrap();
+    t.push(
+        "part",
+        GeoNode::Cut {
+            a: FeatureId(1),
+            b: bores,
+        },
+    )
+    .unwrap();
+    let s = csg::evaluate(&t).expect("mirrored bores must cut");
+    const TAU: f64 = std::f64::consts::TAU;
+    let a64 = 0.5 * 64.0 * 9.0 * (TAU / 64.0).sin(); // 64-gon area, r=3
+    let expect = 40.0 * 10.0 * 20.0 - 2.0 * a64 * 10.0;
+    assert!(
+        (s.volume_mm3 - expect).abs() < 1e-6,
+        "exact double through-bore: got {:.9} expect {:.9}",
+        s.volume_mm3,
+        expect
+    );
+    assert_eq!(s.genus, 2, "two through-bores");
+    // Walls: one logical key F2:wall:cyl, two components at x = -/+ 10
+    // (centroid-sorted), and the mirrored cap faces consumed by the cut.
+    let walls: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.key.starts_with("F2:wall:cyl"))
+        .collect();
+    assert_eq!(walls.len(), 2, "one component per bore: {:?}", s.faces);
+    assert!((walls[0].centroid[0] + 10.0).abs() < 1e-9);
+    assert!((walls[1].centroid[0] - 10.0).abs() < 1e-9);
+    assert!(!s.faces.iter().any(|f| f.key.contains("unmatched")));
+}
+
+/// B: mirror over a sketch CLINE — the cline's vertical plane through
+/// the extruded half-plate doubles it into an exact full prism, walls
+/// split into mirrored components, and the caps that lie across the
+/// mirror plane merge back into single faces.
+#[test]
+fn gate_mirror_over_sketch_cline_doubles_prism_exactly() {
+    use physcad::sketch::{Entity, Sketch};
+    let mut sk = Sketch::new("half");
+    for (n, x, y) in [
+        ("p0", 0.0, 0.0),
+        ("p1", 10.0, 0.0),
+        ("p2", 10.0, 10.0),
+        ("p3", 0.0, 10.0),
+        ("c0", -2.0, 0.0),
+        ("c1", 12.0, 0.0),
+    ] {
+        sk.add_entity(n, Entity::Point { x, y }).unwrap();
+    }
+    for (i, (n, a, b)) in [
+        ("bottom", "p0", "p1"),
+        ("right", "p1", "p2"),
+        ("top", "p2", "p3"),
+        ("left", "p3", "p0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _ = i;
+        let ai = sk.entity_index(a).unwrap();
+        let bi = sk.entity_index(b).unwrap();
+        sk.add_entity(n, Entity::Line { a: ai, b: bi }).unwrap();
+    }
+    let c0 = sk.entity_index("c0").unwrap();
+    let c1 = sk.entity_index("c1").unwrap();
+    sk.add_entity("cl", Entity::Construction { a: c0, b: c1 })
+        .unwrap();
+    for (n, p, x, y) in [
+        ("f0", "p0", 0.0, 0.0),
+        ("f1", "p1", 10.0, 0.0),
+        ("f2", "p2", 10.0, 10.0),
+        ("f3", "p3", 0.0, 10.0),
+    ] {
+        let pi = sk.entity_index(p).unwrap();
+        sk.add_constraint(n, physcad::sketch::Constraint::Fix { p: pi, x, y })
+            .unwrap();
+    }
+
+    let mut t = Timeline::default();
+    let half = t
+        .push(
+            "half",
+            GeoNode::Extrude {
+                sketch: "half".into(),
+                height: 5.0,
+                offset: 0.0,
+                profile_segs: 0,
+            },
+        )
+        .unwrap();
+    let vp = t
+        .push(
+            "vp",
+            GeoNode::CPlane {
+                plane: PlaneDef::SketchCline {
+                    sketch: "half".into(),
+                    cline: "cl".into(),
+                },
+            },
+        )
+        .unwrap();
+    let mir = t
+        .push(
+            "mir",
+            GeoNode::Mirror {
+                node: half,
+                plane: vp,
+            },
+        )
+        .unwrap();
+    t.push(
+        "plate",
+        GeoNode::Union {
+            a: FeatureId(1),
+            b: mir,
+        },
+    )
+    .unwrap();
+    let s = csg::evaluate_with(&t, std::slice::from_ref(&sk)).expect("cline mirror must evaluate");
+    // 10 x 10 half extruded, mirrored over the y=0 cline plane: exact
+    // 10 x 20 x 5 prism.
+    assert!(
+        (s.volume_mm3 - 1000.0).abs() < 1e-9,
+        "exact double prism: {}",
+        s.volume_mm3
+    );
+    assert_eq!(s.genus, 0);
+    // The wall ON the mirror plane (bottom, y=0) is consumed; the top
+    // wall splits into mirrored components at y = +/- 10; the caps merge
+    // into one face each (the mirror plane runs through the prism, the
+    // cap faces join across it — 200 mm^2, not two 100 mm^2 islands).
+    let caps: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.key.starts_with("F1:cap:"))
+        .collect();
+    assert_eq!(caps.len(), 2, "cap:bottom + cap:top, one component each");
+    for c in &caps {
+        assert!(
+            (c.area_mm2 - 200.0).abs() < 1e-6,
+            "{} merged across the mirror plane to {}",
+            c.key,
+            c.area_mm2
+        );
+    }
+    let top: Vec<_> = s
+        .faces
+        .iter()
+        .filter(|f| f.key.starts_with("F1:wall:top"))
+        .collect();
+    assert_eq!(top.len(), 2, "mirrored wall components");
+    assert!((top[0].centroid[1] + 10.0).abs() < 1e-9 && (top[1].centroid[1] - 10.0).abs() < 1e-9);
+    assert!(
+        !s.faces.iter().any(|f| f.key.contains("wall:bottom")),
+        "the wall on the mirror plane is consumed: {:?}",
+        s.faces.iter().map(|f| &f.key).collect::<Vec<_>>()
+    );
+    assert!(!s.faces.iter().any(|f| f.key.contains("unmatched")));
+}
+
+/// B: the mirror plane must be a cplane — pointing a mirror at any
+/// other feature (or a suppressed one) is an evaluation error that
+/// names the problem, not a panic.
+#[test]
+fn gate_mirror_plane_operand_validation() {
+    let mut t = Timeline::default();
+    let cube = t.push("cube", B10).unwrap();
+    let bore = t
+        .push(
+            "bore",
+            GeoNode::Cylinder {
+                r: 1.0,
+                h: 2.0,
+                segs: 8,
+            },
+        )
+        .unwrap();
+    t.push(
+        "oops",
+        GeoNode::Mirror {
+            node: cube,
+            plane: bore,
+        },
+    )
+    .unwrap();
+    let e = csg::evaluate(&t).expect_err("mirror over a solid must fail");
+    assert!(e.0.contains("not a construction plane"), "{e}");
+    assert!(e.0.contains("bore"), "error names the operand: {e}");
+}

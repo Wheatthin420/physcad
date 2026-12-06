@@ -245,6 +245,82 @@ fn find_sketch<'a>(
     })
 }
 
+/// M10-B: solved endpoints (lifted to model z=0) of a sketch line/cline
+/// entity, for construction-plane/-axis references. The sketch is
+/// solved here — same determinism contract as the revolve axis path.
+fn solved_line3(
+    sketches: &[Sketch],
+    sketch: &str,
+    ent: &str,
+    node: &str,
+) -> Result<(DVec3, DVec3), KernelError> {
+    let sk = find_sketch(sketches, sketch, node)?;
+    let (solved, rep) = solve(sk);
+    if rep.status != SolveStatus::Solved {
+        return Err(KernelError(format!(
+            "sketch {}: solver did not converge (max|res| {:.3e}): {}",
+            sk.name, rep.max_residual, rep.message
+        )));
+    }
+    let i = solved
+        .entity_index(ent)
+        .ok_or_else(|| KernelError(format!("{node}: entity {ent:?} not in sketch {sketch}")))?;
+    match solved.entities[i].1 {
+        crate::sketch::Entity::Line { a, b } | crate::sketch::Entity::Construction { a, b } => {
+            let pa = point_xy(&solved, a)?;
+            let pb = point_xy(&solved, b)?;
+            Ok((DVec3::new(pa[0], pa[1], 0.0), DVec3::new(pb[0], pb[1], 0.0)))
+        }
+        _ => Err(KernelError(format!(
+            "{node}: entity {ent:?} must be a line or cline to carry construction geometry"
+        ))),
+    }
+}
+
+/// M10-B: resolve a `CPlane` feature into its normalized analytic plane
+/// (unit normal, canonicalized so mirrored records compare identically).
+fn resolve_plane(
+    graph: &Timeline,
+    sketches: &[Sketch],
+    fid: FeatureId,
+    node: &str,
+) -> Result<naming::Surface, KernelError> {
+    let p = graph
+        .pos_of(fid)
+        .ok_or_else(|| KernelError(format!("{node}: plane operand {fid} is not defined")))?;
+    let feat = &graph.features[p];
+    let GeoNode::CPlane { plane } = &feat.op else {
+        return Err(KernelError(format!(
+            "{node}: operand {:?} is not a construction plane (cplane)",
+            feat.name
+        )));
+    };
+    if feat.suppressed {
+        return Err(KernelError(format!(
+            "{node}: construction plane {:?} is suppressed",
+            feat.name
+        )));
+    }
+    Ok(match plane {
+        crate::timeline::PlaneDef::PointNormal { p, n } => {
+            let nv = DVec3::from_array(*n);
+            if nv.length_squared() < 1e-24 {
+                return Err(KernelError(format!(
+                    "{node}: cplane {:?} has a degenerate normal",
+                    feat.name
+                )));
+            }
+            naming::Surface::plane(nv, DVec3::from_array(*p))
+        }
+        crate::timeline::PlaneDef::SketchCline { sketch, cline } => {
+            let (pa, pb) = solved_line3(sketches, sketch, cline, node)?;
+            // Vertical plane containing the cline AND the sketch normal
+            // (+z): its normal is the in-plane perpendicular of the cline.
+            naming::Surface::plane((pb - pa).cross(DVec3::Z), pa)
+        }
+    })
+}
+
 /// Coordinates of a point entity (kind was checked at add time).
 fn point_xy(sk: &Sketch, i: usize) -> Result<[f64; 2], KernelError> {
     match sk.entities.get(i).map(|(_, e)| e) {
@@ -440,6 +516,46 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                     })
                     .collect();
                 get_solid(graph, &cache, p, "move")?.translate(*x, *y, *z)
+            }
+            GeoNode::Mirror { node, plane } => {
+                let p = pos_of(*node)?;
+                let surf = resolve_plane(graph, sketches, *plane, &name)?;
+                let (na, off) = match surf {
+                    naming::Surface::Plane { n, off } => (DVec3::from_array(n), off),
+                    _ => unreachable!("resolve_plane always yields a Plane"),
+                };
+                // Determinant-flip transform through the existing mesh
+                // path: reflect the operand's welded f64 kernel mesh and
+                // swap triangle winding. The reflection's det = -1 cancels
+                // the winding flip, so CCW-outside should survive — but we
+                // PROVE that (orientation fix + manifold re-orient proof),
+                // never assume: the closed-manifold edge-pairing audit
+                // runs before the kernel sees the mirrored mesh.
+                let base = get_solid(graph, &cache, p, "mirror")?;
+                let (verts, tris) = kernel_mesh_f64(base);
+                let m64 = Mesh64 {
+                    positions: verts
+                        .iter()
+                        .map(|q| (q - na * (2.0 * (na.dot(*q) - off))).to_array())
+                        .collect(),
+                    indices: tris.iter().flat_map(|t| [t[0], t[2], t[1]]).collect(),
+                };
+                if let Err(why) = m64.closed_manifold_check() {
+                    return Err(KernelError(format!(
+                        "{name}: mirrored mesh failed closed-manifold check: {why}"
+                    )));
+                }
+                // Face records reflect analytically: the mirror mints no
+                // new names — mirrored walls keep the declaring feature's
+                // key and join its component list (NAMING.md FM-2).
+                tables[i] = tables[p]
+                    .iter()
+                    .map(|r| naming::FaceRecord {
+                        surface: r.surface.reflect(na, off),
+                        ..r.clone()
+                    })
+                    .collect();
+                mesh_to_manifold(&m64)?
             }
             GeoNode::Union { a, b } => {
                 let (pa, pb) = (pos_of(*a)?, pos_of(*b)?);

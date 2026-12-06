@@ -1242,6 +1242,9 @@ pub fn canonical_pcm(m: &Model) -> Result<String, String> {
             GeoNode::Move { node, x, y, z } => {
                 format!("move({}, {}, {}, {})", n_of(*node), x, y, z)
             }
+            GeoNode::Mirror { node, plane } => {
+                format!("mirror({}, {})", n_of(*node), n_of(*plane))
+            }
             GeoNode::Union { a, b } => format!("union({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Cut { a, b } => format!("cut({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Intersect { a, b } => format!("intersect({}, {})", n_of(*a), n_of(*b)),

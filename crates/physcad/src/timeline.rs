@@ -124,6 +124,18 @@ pub enum GeoNode {
     CAxis {
         axis: AxisDef,
     },
+    /// M10-B: mirror image of a feature through a named `CPlane`. The
+    /// operand's kernel mesh is reflected (determinant-flip transform),
+    /// its triangle winding swapped, and the result must pass the
+    /// closed-manifold check before the kernel sees it again — the same
+    /// audit discipline as the M5 sweep meshes. Face records reflect
+    /// analytically, so every patterned/mirrored wall keeps the
+    /// ORIGINAL declaring feature's key (with `#k` component suffixes,
+    /// NAMING.md FM-2).
+    Mirror {
+        node: FeatureId,
+        plane: FeatureId,
+    },
 }
 
 /// How a `CPlane` is pinned. `SketchCline` resolves to the plane that
@@ -523,6 +535,12 @@ impl Timeline {
                     node.0
                 ));
             }
+            Mirror { node, .. } => {
+                return Err(format!(
+                    "F{fid} is a mirror; its faces belong to the mirrored feature (pull F{}:<tag> instead)",
+                    node.0
+                ));
+            }
             Union { .. } | Cut { .. } | Intersect { .. } => {
                 return Err(format!(
                     "F{fid} is a boolean; boolean faces inherit the tool's key — pull the tool"
@@ -571,6 +589,7 @@ impl Timeline {
     fn operands(op: &GeoNode) -> Vec<FeatureId> {
         match op {
             GeoNode::Move { node, .. } => vec![*node],
+            GeoNode::Mirror { node, plane } => vec![*node, *plane],
             GeoNode::Union { a, b } | GeoNode::Cut { a, b } | GeoNode::Intersect { a, b } => {
                 vec![*a, *b]
             }
