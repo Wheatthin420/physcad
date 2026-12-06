@@ -3,39 +3,42 @@
 #
 #   blk  — coincident_plane(pl_g, pl_b): sits ON the plate top plane.
 #          Axis-aligned written pose -> the solver's EXACT closed-form
-#          warm start lands (0, 11, 0) at bit-exact residuals (the face
+#          warm start lands (0, 12, 0) at bit-exact residuals (the face
 #          contact AND is exactly 0.0). dof=3 (in-plane slide, twist
 #          about the normal) reported with a WARN + canonical fill.
+#          Written 28 mm above the plane: the drop is the plane mate.
 #   post — coincident_axis(ax_g, ax_p) + distance_axial(ax_g, ax_p,
 #          20): the M11b demo pair, but the axial station is now a
 #          REAL constraint (M11b could only canonically fill the
 #          slide). Hand anchor (38, 12, 0, 0, 0, 0) reproduced to
 #          1e-8: rank 5/6, dof 1 — the twist about the body axis is
 #          the free DOF, filled to minimum twist under the narrow
-#          shared-line law (WARN line names it; slide stays pinned by
-#          the station: written y=14 moves to the pinned station).
+#          shared-line law (WARN names it; the slide stays pinned by
+#          the station: written y=40 drops 28 mm to the station).
 #   pin  — distance(pt_g, pt_p, 18): sphere over the two caxis ANCHOR
-#          points. Written lever (0,0,50) is exactly along Z -> exact
-#          closed form (20, 14, 18) at bit-exact residuals: the anchor
-#          lands on the sphere of radius 18 on the WRITTEN side (+Z,
-#          never through the anchor). dof=5 WARN + written-orientation
-#          fill (LM minimum-norm position stands).
+#          points. Written lever (32,0,0) is exactly along X -> exact
+#          closed form (38, 14, 28) at bit-exact residuals: the anchor
+#          lands on the sphere of radius 18 on the WRITTEN side (+X,
+#          never through the anchor): a 14 mm slide to the sphere.
+#          dof=5 WARN + written-orientation fill (LM minimum-norm
+#          position stands).
 #
-# The plate carries no joint: grounded at its written placement.
+# The plate carries no joint: grounded at its written placement. All
+# three solved pairs report the kernel face-contact/contact-free 0.0.
 plate_body@1 = box(60, 12, 40)
 blk_body@2   = box(20, 12, 30)
 post_body@3  = box(12, 24, 12)
-pin_body@4   = box(6, 6, 40)
+pin_body@4   = box(6, 40, 6)
 pa@5     = component(plate_body, 0, 0, 0)
-blk@6    = component(blk_body, 0, 40, 0)     # written 29 mm too high
-post@7   = placed(post_body, 37, 14, 3, 0, 25, 0) # off-line, off-station
-pin@8    = component(pin_body, 20, 14, 50)   # written 18 mm past radius
+blk@6    = component(blk_body, 0, 40, 0)      # written 28 mm too high
+post@7   = placed(post_body, 37, 40, 3, 0, 25, 0) # off-line, 28 mm off-station
+pin@8    = component(pin_body, 20, 46, 28)   # written 14 mm past the sphere
 pl_g@9   = cplane(0, 6, 0, 0, 1, 0)          # plate top plane (+Y normal)
 pl_b@10  = cplane(0, -6, 0, 0, 1, 0)         # block bottom plane (body-local)
 ax_g@11  = caxis(38, -20, 0, 38, 40, 0)      # ground line for the post
 ax_p@12  = caxis(0, -12, 0, 0, 12, 0)        # post axis (body-local)
-pt_g@13  = caxis(20, 14, 0, 20, 14, 10)      # ground ANCHOR point for the pin
-pt_p@14  = caxis(0, 0, 0, 0, 0, 10)          # pin anchor (body-local, its center)
+pt_g@13  = caxis(20, 14, 28, 30, 14, 28)     # ground ANCHOR point for the pin
+pt_p@14  = caxis(0, 0, 0, 10, 0, 0)          # pin anchor (body-local, its center)
 asm@15   = assembly(pa, blk, post, pin)
 jp@16    = coincident_plane(pl_g, pl_b, blk)
 jax@17   = coincident_axis(ax_g, ax_p, post)

@@ -691,6 +691,140 @@ pub fn model_scene(
     ))
 }
 
+pub const M11C_MODEL_SRC: &str = include_str!("../../../examples/m11c-mates.pcm");
+pub const M11C_MODEL_NAME: &str = "examples/m11c-mates.pcm";
+
+/// M11c render gate scene: BEFORE (as written) vs AFTER (M11c mates
+/// solved) side by side, off ONE example file. Left group: steel plate
+/// A5, copper block A6 floating 28 mm above the plate top plane, amber
+/// post A7 floating 28 mm off its axial station, violet pin A8 14 mm
+/// outside its sphere. Right group: blue plate, green block BIT-EXACT
+/// on the plate top (coincident_plane), orange post on the ground line
+/// at the pinned station (coincident_axis + distance_axial), magenta
+/// pin slid onto the sphere (distance). The pixel probes in the test
+/// re-derive the three mate drops from blob centers.
+pub fn m11c_capture_scene()
+-> Result<(Vec<SceneItem>, physcad::csg::Solid, physcad::csg::Solid), String> {
+    use physcad::timeline::FeatureId;
+    let before_model = parse_model(M11C_MODEL_SRC, M11C_MODEL_NAME).map_err(|e| e.to_string())?;
+    let mut after_model = before_model.clone();
+    let js = physcad::joint::solve_joints(&mut after_model)?;
+    if !js.all_solved {
+        return Err("m11c demo must solve cleanly".into());
+    }
+    let evb = physcad::csg::evaluate_dag_with(&before_model.graph, &before_model.sketches)
+        .map_err(|e| e.0.to_string())?;
+    let eva = physcad::csg::evaluate_dag_with(&after_model.graph, &after_model.sketches)
+        .map_err(|e| e.0.to_string())?;
+
+    let bbox = |s: &physcad::csg::Solid| -> ([f32; 3], [f32; 3]) {
+        let (mut lo, mut hi) = ([f32::MAX; 3], ([f32::MIN; 3]));
+        for p in &s.mesh.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        (lo, hi)
+    };
+    let (blo, bhi) = bbox(&evb.root);
+    let (alo, ahi) = bbox(&eva.root);
+    let span = (bhi[0] - blo[0])
+        .max(bhi[1] - blo[1])
+        .max(bhi[2] - blo[2])
+        .max(ahi[0] - alo[0])
+        .max(ahi[1] - alo[1])
+        .max(ahi[2] - alo[2])
+        .max(1e-6);
+    let scale = 4.4 / span;
+    let group_t = |lo: [f32; 3], hi: [f32; 3], side: f32| -> Vec3 {
+        Vec3::new(
+            -(lo[0] + hi[0]) * 0.5 * scale + side,
+            -lo[1] * scale,
+            -(lo[2] + hi[2]) * 0.5 * scale,
+        )
+    };
+    let tb = group_t(blo, bhi, -3.1);
+    let ta = group_t(alo, ahi, 3.1);
+    let item = |ev: &physcad::csg::Evaluated,
+                graph: &physcad::timeline::Timeline,
+                id: FeatureId,
+                color: [f32; 3],
+                t: Vec3|
+     -> Result<SceneItem, String> {
+        let m = ev
+            .solids
+            .get(&id)
+            .ok_or_else(|| format!("component {id} not evaluated"))?;
+        let s = physcad::csg::solid_from_manifold(m);
+        Ok(SceneItem {
+            name: graph
+                .feature(id)
+                .map(|f| f.name.clone())
+                .unwrap_or_default(),
+            mesh: s.mesh,
+            translation: t,
+            scale,
+            color,
+            info: format!("A{} V {:.3} mm^3", id.0, s.volume_mm3),
+        })
+    };
+    let steel = [0.52, 0.55, 0.60];
+    let items = vec![
+        item(&evb, &before_model.graph, FeatureId(5), steel, tb)?, // before plate
+        item(
+            &evb,
+            &before_model.graph,
+            FeatureId(6),
+            [0.80, 0.52, 0.25],
+            tb,
+        )?, // before block (floating)
+        item(
+            &evb,
+            &before_model.graph,
+            FeatureId(7),
+            [0.95, 0.78, 0.15],
+            tb,
+        )?, // before post (off-station)
+        item(
+            &evb,
+            &before_model.graph,
+            FeatureId(8),
+            [0.55, 0.30, 0.85],
+            tb,
+        )?, // before pin (off-sphere)
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(5),
+            [0.30, 0.45, 0.80],
+            ta,
+        )?, // after plate
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(6),
+            [0.25, 0.70, 0.35],
+            ta,
+        )?, // after block (ON the plane)
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(7),
+            [0.15, 0.75, 0.80],
+            ta,
+        )?, // after post (at the station)
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(8),
+            [0.85, 0.25, 0.55],
+            ta,
+        )?, // after pin (ON the sphere)
+    ];
+    Ok((items, evb.root, eva.root))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

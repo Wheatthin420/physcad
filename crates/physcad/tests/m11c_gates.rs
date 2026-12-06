@@ -89,12 +89,12 @@ fn gate_exact_closed_forms_survive_at_bit_identity() {
     let blk = placed(&m, FeatureId(6));
     assert!(
         bits_eq(blk, [0.0, 12.0, 0.0, 0.0, 0.0, 0.0]),
-        "plane block pose bit-exact hand anchor, got {blk:?}"
+        "plane block pose bit-exact hand anchor (6 ground + 6 underside), got {blk:?}"
     );
     let pin = placed(&m, FeatureId(8));
     assert!(
-        bits_eq(pin, [20.0, 14.0, 18.0, 0.0, 0.0, 0.0]),
-        "sphere pin pose bit-exact hand anchor, got {pin:?}"
+        bits_eq(pin, [20.0, 32.0, 28.0, 0.0, 0.0, 0.0]),
+        "sphere pin pose bit-exact hand anchor (anchor 14 + 18 on the written +Y side), got {pin:?}"
     );
     // the exact rows carry bit-exact zero residuals (core verified,
     // never a second solver)
@@ -149,7 +149,7 @@ fn gate_axis_plus_axial_composed_hand_anchor_1e_minus_8() {
             "LM hand anchor (38,12,0,0,0,0) to 1e-8, got {post:?}"
         );
     }
-    // station is a REAL constraint: written y=14 moved to the pinned
+    // station is a REAL constraint: written y=40 moved to the pinned
     // station (M11b would have canonically KEPT the written slide).
     let pinned = js.rows.iter().find(|r| r.id == FeatureId(18)).unwrap();
     assert_eq!(pinned.d, 20.0, "offset operand round-trips on the row");
@@ -388,7 +388,7 @@ fn gate_resolve_on_edit_placements_track_with_exact_numbers() {
         assert!((g - w).abs() <= 1e-8, "post anchor after edit: {post:?}");
     }
     let pin = placed(&m2, FeatureId(8));
-    assert!(bits_eq(pin, [20.0, 14.0, 18.0, 0.0, 0.0, 0.0]));
+    assert!(bits_eq(pin, [20.0, 32.0, 28.0, 0.0, 0.0, 0.0]));
     // and the sphere station itself is a driving parameter: 18 -> 30
     // moves the pin exactly 12 mm along the pinned side.
     let edited2 = DEMO_SRC.replace(
@@ -399,8 +399,8 @@ fn gate_resolve_on_edit_placements_track_with_exact_numbers() {
     assert!(js3.all_solved);
     let pin3 = placed(&m3, FeatureId(8));
     assert!(
-        bits_eq(pin3, [20.0, 14.0, 30.0, 0.0, 0.0, 0.0]),
-        "radius edit 18->30 tracks to bit-exact z = 0 + 30, got {pin3:?}"
+        bits_eq(pin3, [20.0, 44.0, 28.0, 0.0, 0.0, 0.0]),
+        "radius edit 18->30 tracks to bit-exact y = 14 + 30, got {pin3:?}"
     );
     // and the block sat at the known pre-edit anchor
     assert_eq!(
