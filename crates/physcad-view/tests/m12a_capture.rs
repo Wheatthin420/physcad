@@ -445,3 +445,79 @@ fn assembly_window_captures_three_stages() {
         "collar brackets the bite: {seq:?}"
     );
 }
+
+// ---- 7. stage 4 (M12b): edited + auto-solved pose -------------------
+// The pose editor's face in pixels: pick A6 (blk), edit the written
+// pose x 0 -> 10, Apply (writes via set_op + auto re-solves). The
+// plane mate pins only the normal coordinate, so the edited in-plane
+// position STANDS: the solved block lands bit-exactly at (10, 12, 0)
+// and its silhouette slides right by exactly the edit (the root
+// bounding box is untouched, so scale + every other component's
+// pixels are bit-identical to stage 2).
+
+#[test]
+fn assembly_window_captures_stage4_edited_solved_pose() {
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+
+    // stage 2 face again, same camera, for the reference bboxes
+    let mut solved_app = app_for("m11c-mates.pcm");
+    solved_app.solve();
+    let out2 = format!("{tmp}/physcad-m12a-solved-ref.png");
+    let s2 = render_stage(&solved_app.scene, &out2, 960, 540);
+
+    // the M12b edit: pose editor -> x field 10 -> Apply (auto-solve)
+    let mut edit_app = app_for("m11c-mates.pcm");
+    edit_app
+        .open_pose_editor(physcad::timeline::FeatureId(6))
+        .expect("blk opens");
+    edit_app.set_pose_field(0, 10.0).expect("x 0 -> 10");
+    edit_app.apply_pose_edit().expect("apply writes + auto-solves");
+    assert!(
+        edit_app.status.contains("all joints converged"),
+        "auto re-solve converged: {}",
+        edit_app.status
+    );
+    match &edit_app.model.graph.feature(physcad::timeline::FeatureId(6)).unwrap().op {
+        physcad::timeline::GeoNode::Placed {
+            x,
+            y,
+            z,
+            rx,
+            ry,
+            rz,
+            ..
+        } => assert_eq!(
+            [*x, *y, *z, *rx, *ry, *rz],
+            [10.0, 12.0, 0.0, 0.0, 0.0, 0.0],
+            "edited in-plane x tracks through auto re-solve to the exact anchor (10, 12, 0)"
+        ),
+        other => panic!("blk must be Placed after auto-solve, got {other:?}"),
+    }
+
+    let out4 = format!("{tmp}/physcad-m12a-edited.png");
+    let s4 = render_stage(&edit_app.scene, &out4, 960, 540);
+    for c in ["blue", "green", "cyan", "magenta"] {
+        big(&s4, c, 1200);
+    }
+    // untouched components paint bit-identical silhouettes (the root
+    // bbox is unchanged, so the fit scale is unchanged): stage 2 and
+    // stage 4 agree exactly on every other blob
+    for c in ["blue", "cyan", "magenta"] {
+        assert_eq!(s2.bb[c], s4.bb[c], "unedited component {c} pixels identical");
+    }
+    // the block slid 10 mm along world X = screen horizontal (probe-
+    // recorded camera law): self-calibrated by the block's own 20 mm
+    // screen width (green bb), so the shift must be ~half a block
+    let w = (s2.bb["green"].2 - s2.bb["green"].0) as f64; // 20 mm wide
+    let dx = s4.bb["green"].0 as f64 - s2.bb["green"].0 as f64;
+    eprintln!("stage4: green slide dx {dx:.0} px (expect ~{:.0})", w / 2.0);
+    assert!(
+        (dx - w / 2.0).abs() <= w * 0.12,
+        "block silhouette slides right by ~10 mm (half its own width): dx {dx:.0} px, w {w:.0} px"
+    );
+    assert!(
+        (s4.bb["green"].1 as i64 - s2.bb["green"].1 as i64).abs() <= 2
+            && (s4.bb["green"].3 as i64 - s2.bb["green"].3 as i64).abs() <= 2,
+        "vertical silhouette unchanged (normal coordinate still pinned at y = 12)"
+    );
+}
