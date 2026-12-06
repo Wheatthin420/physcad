@@ -16,6 +16,7 @@
 
 | 11b | Joint SOLVER on the two pinned kinds (solver reuse) + solve->interference composition | DONE | 2026-12-06 | A: `fixed(A,B)` zero-solver exact transform copy — bit-identity gated, chains in id order; the legacy `m11-assembly.pcm` fixed seam now solves (AND 4800.0 bits-exact). B: `coincident_axis(AX,AY,COMP)` 6-DOF LM (x,y,z,rx,ry,rz per mover, cross-product axis-line residuals, dual-number Jacobians) through the FACTORED shared core `sketch::solver::LmSystem`/`solve_lm` — one LM for sketches AND joints, no new deps (Cargo.lock byte-identical); hand-exact solved placements (translation-only 38/12/0 to 1e-8; two-joint block (10,8,10) +-90 deg Y, AND 1200 at 1e-9); under-constrained honest: dof=2 + PINNED WARN text + deterministic canonical fill (zero net slide from written pose, minimum-twist) with residuals re-checked after fill (<=1e-9); contradictions UNSOLVED, placements NOT written back; 2-operand coincident_axis CARRIED as data with reason. Grammar additive: `placed(BODY,X,Y,Z,RX,RY,RZ)` + 3-operand coincident_axis; solved movers rewritten to `placed` in place (ids/keys/body refs survive). C: `physcad solve MODEL.pcm [--out SOLVED.pcm]` = solve -> interference re-check on the SOLVED placement (AND marker + nonzero volume; nonzero exit on UNSOLVED). D: examples/m11b-solved.pcm + m11b_capture.rs side-by-side before/after: steel+copper loose LEFT, blue+green solved RIGHT; lean probe upright 3px vs tilt 68px; vision clean; docs/m11b-solved.png sha256 58c091b4315a6a88.. E: docs + honest recount (Joints/Move-and-Align/Limits-and-collisions rows deepened; ledger 11/32/179=222 unchanged — no status flips, evidence deeper); m11b_gates.rs 10 gates + 2 lib units + 1 capture gate; 214 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11b-tests.txt). Commits 47137bd / c8488dc. Evidence: M11b section below. |
 | 11c | Coincident_PLANE (offset, flip-aware) + DISTANCE (point-point sphere / point-line axial station) mates on the shared LM core; re-solve-on-edit seam | DONE | 2026-12-06 | A: `coincident_plane(PLA,PLB[,C[,OFF]])` — normal alignment cross(n_b,n_a) (rank 2) + coplanarity dot(p_b−p_a,n_a)−flip·OFF along the normal; FLIP pinned at admission from the WRITTEN operand facing (a solve never flips mid-run; offset measured along the operand's own facing — flip gate: written DOWN-facing operand + 3 mm offset hangs the block bit-exact (0,−3,0) and the designed 9 mm bite is kernel-EXACT 5400.0). dof=3 (in-plane slide x2, twist about normal) honest WARN + plane canonical fill (zero net in-plane slide + minimum twist, flip-respecting). B: `distance(A,B,C,D)` — sphere over the two caxis ANCHOR points (4-arg dispatch carve-out keeps 3-arg sketch `distance` byte-compatible; dof=5 WARN + written-orientation fill), and `distance_axial(L,AXB,C,S)` — the body anchor pinned at axial station S along the ground line: the slide-KILLER next to a coincident_axis over the same line (composed rank 5/6, dof 1 = twist; NARROW shared-line twist fill — minimum-twist only, NO slide fill, station is a real constraint; the M11b no-fill law stands for every other multi-joint shape). Exact where exact exists: axis-aligned single-joint movers take their hand closed form as the shared LM's WARM START (initial residual check short-circuits, zero steps) -> solved Placed params BIT-IDENTICAL to hand anchors (block (0,12,0), pin (20,32,28)) with bit-exact 0.0 max|res| rows; LM reproduces the composed anchor (38,12,0,0,0,0) to 1e-8. C: grammar additive + sharp (operand kinds checked at parse: cplane planes / caxis anchors / placement mover, radius >= 0, offset round-trips canonical_pcm); 2-operand coincident_plane CARRIED as data. D: re-solve-on-edit: solve -> edit driving params (plate height 12->18 WITH its top-plane cplane y 6->9; sphere radius 18->30) -> re-solve from CURRENT placements: track with BIT-EXACT numbers (block y 12->15; pin y 32->44), untouched anchors reproduce (post 1e-8), resolving a solved file is a fixed point, solve text byte-identical x2 cross-process (demo 9c9d216a.., edited 4d96dd1f.., re-solve-of-solved 0e51a527..). E: examples/m11c-mates.pcm + m11c_capture.rs BEFORE(steel/copper/amber/violet, floating) vs AFTER(blue/green/cyan/magenta, solved) side by side: 8 classes > 1200 px, before strictly left, plane silhouette gap +41 px -> contact overlap +44 px, post base at plate mid-height +/-5 px (station y=0), center-drop probes re-derive 28/28/14 mm within 25-30% of the plate-calibrated mm_py; unions exact disjoint sum 40896 (+-1e-6) before AND after, all 6 solved-pair ANDs EXACTLY +0.0 bits; docs/m11c-mates.png sha256 02e28a6f.. byte-stable x2; vision self-check clean. Docs E: MODEL_FILE/NAMING/FEATURE-PARITY deepened — Joints/Move-and-Align/Limits rows deeper, NO status flips (ledger recount 11/32/179=222, counted programmatically). m11c_gates.rs 11 gates + 1 lib unit + 1 capture gate; 227 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m11c-tests.txt); Cargo.lock untouched. No kernel, no GUI, no new deps. Commits 2c68230 / 1048e74. Evidence: M11c section below. |
+| 12a | Assembly GUI: component list window + `solve` wired into the viewer (M11c candidate 1) | DONE | 2026-12-06 | A: `physcad-view --model ASM.pcm` (assembly root auto-dispatches; `--timeline` forces the M8b editor) opens the assembly window — right-dock component list, rows in stable `A{id}` id order (same order law as BOM/interference), columns Key | Body (`B{id} name`) | Placement marker (—/T/R/T·R, lifted from the node params through `joint::written_pose`, re-read after solve) | Solve state with the engine's VERBATIM face words FIXED/SOLVED/WARN/CARRIED/UNSOLVED (idle: unjointed+fixed() parts FIXED, movers UNSOLVED; post-solve words come from `JointSolve` rows only — worst word wins per multi-joint mover); JOINTS section lists each joint with a head mirroring the solve readout format + the full verbatim WARN line; single-pick: row pick highlights the component in the viewport (50% toward white via `paint_scene_tinted`, re-click clears). Word mapping pinned: FIXED = the zero-solver engine faces (kind `fixed(...)`/COPIED outcome + grounded "no joint: written placement"), WARN = SOLVED carrying a canonical-fill WARN. B: Solve button rides the SAME path as the CLI — `joint::solve_text` (exact `physcad solve` body) then `joint::solve_joints` apply (the two calls `solve FILE --out` makes; viewer ships NO solver); status line: "solve: all joints converged | sha256 <16>.. | FIXED n SOLVED n WARN n CARRIED n UNSOLVED n" (and the CLI's honest "N joint(s) UNSOLVED — placements not written back for those movers" line on failure); gate: GUI solve body == CLI solve_text bytes and applied canonical_pcm byte-identical to CLI apply; sha256 anchor from a new in-crate FIPS-180-4 SHA-256 (no new deps; Cargo.lock untouched) unit-gated against `sha256sum` vectors. Interference button runs the existing `assembly::interference` and draws the M11 amber AND-collar per clashing pair (same documented 1.45x x/z + 3 mm y exaggeration; row names the EXACT AND volume). C: capture tier m12a_capture.rs (6 gates + 1 sha lib unit): stage idle (steel/copper/amber/violet each >1200 px, block floats 40 px above plate, post base 15+ px above plate top), stage solved (blue/green/cyan/magenta >1200, NO amber collar <200, block ON plate overlap 48 px, post base at plate mid-height +/-12 px, cross-stage center-drop probes re-derive 28/28/14 mm within 25% of plate-calibrated mm_py; same scene also rendered 1280x720 for size independence), stage clash (m11-assembly solved + Interference: scanline through the collar = blue|amber|green|amber|blue at the bite's own location, M11 scanline law; collar names 4800.000 mm^3). docs/m12a-assembly-gui-{idle,solved,clash}.png sha 03d9a24f../39c649dc../22748f4b.. byte-stable x2. Honest scope note: the LIST chrome itself has no headless egui pixels (no display) — state-gated headless like the M8b m8b_smoke precedent, NOT a new gate framework (no existing gating script to extend); vision self-check skipped this session (vision endpoint timed out x2) — pixel-class gates carry the claim. D: docs (this row + parity deepen, NO status flips — ledger 11/32/179=222 unchanged, recount by script); AUTO-RE-SOLVE-ON-EDIT deliberately NOT shipped: the assembly window has no param editor yet, so the seam has nothing to watch — recorded as M12b candidate 1 with the gated headless seam (M11c D) cited. m12a_capture.rs 6 gates + 1 lib unit; 234 tests green (FMT/CLIPPY/TEST rc 0, log ~/hotline-harness/m12a-tests.txt); 28 suites. Commits 1a9b537 / 87e3709 / (docs). Evidence: M12a section below. |
 
 Key survey findings that changed the ladder:
 - slvs = GPL-3.0; M4 proceeds with own LM solver unless user approves GPL.
@@ -806,3 +807,55 @@ deepened (no status flips — ledger 11 DONE / 32 PARTIAL / 179 MISSING
 = 222, recount counted programmatically). Non-claims: GUI assembly
 list, select-and-place, dragging, motion/limits, gear/rack/limit/
 parallel/tangent mates, parent joints.
+
+## M12a evidence (2026-12-06, assembly GUI face; commits 1a9b537 / 87e3709 / (docs))
+
+Scope: the M11c verdict's candidate 1 — the assembly GUI face. Engine
+work: NONE (zero engine diff: no solver, no grammar, no report change;
+Cargo.lock untouched). GUI work: crates/physcad-view/src/assembly_app.rs
+(the AssemblyApp state + eframe window), one paint hook in app.rs
+(`paint_scene_tinted`, existing viewers behavior-identical), main.rs
+dispatch (assembly root -> assembly window, `--timeline` overrides),
+sha256.rs (FIPS-180-4, in-crate, no deps; unit-gated: empty / "abc" /
+56-char vector verified against `sha256sum` output).
+
+A — list window face (state-gated headless, m12a_capture.rs gates 1-5):
+rows in A-id order (A5..A8 on the m11c demo), Body column carries the
+BOM body key (`B1 plate_body`..), Placement column —/T/T·R/T lifted
+through `joint::written_pose` (the post's written 25° tilt reads T·R
+idle and T after the solve rewrites it axis-aligned), Solve state
+column shows ONLY words earned from engine data: idle FIXED (grounded
++ fixed()-mover) / UNSOLVED (unsolved movers), post-solve words from
+`JointSolve` rows (m11c demo: FIXED + 3 WARN — every m11c mate kind
+carries its honest fill WARN; m11-assembly: FIXED 1 joint row; the
+carried gate's 2-operand coincident_axis: CARRIED). Single pick,
+replace-on-pick, re-click-clears, viewport highlight via color mix.
+
+B — one-path proof (gate 2): the GUI stores the exact
+`joint::solve_text` body it ran; test recomputes solve_text on a fresh
+parse of the same file and asserts BYTE equality (body and its sha256
+shown in the status), and canonical_pcm(GUI-applied model) ==
+canonical_pcm(CLI-applied model) byte-for-byte. The CLI line
+"placements not written back for those movers" is reused verbatim on
+honest failure.
+
+C — pixels (gate 6): stage idle 4 classes >1200 px (steel 17467,
+copper 4910, amber 5092, violet 4241), block 40 px clear above the
+plate; stage solved 4 classes >1200 px (blue 13392, green 4994, cyan
+3746, magenta 3921), amber < 200 (no collar, no amber part), block-on-
+plate silhouette overlap 48 px, post base within 12 px of plate mid-
+height, plate-calibrated center drops 84.5/81.5/51.0 px vs the 91/91/46
+px expected for 28/28/14 mm mates (25% gate); second size 1280x720
+same classes >2000 px. Stage clash (m11-assembly, Solve then
+Interference): collar scanline y=161 = blue|amber|green|amber|blue —
+the M11 bracket law at the bite's own location; collar row names the
+exact 4800.000 mm^3. PNGs promoted (shas above), byte-stable x2.
+Vision self-check NOT run this session (endpoint timed out twice) —
+the pixel-class gates above carry the claim instead.
+
+Not claimed (M12b menu): auto-re-solve-on-edit (the window has no
+param editor to hook — M11c's D seam stays headless-only), GUI
+placement/joint editing, drag-to-place/snap-to, BOM qty aggregation in
+the list, joint-limit and motion-time collision, per-face clash
+classification, and pixel-gating of the egui chrome itself (needs a
+display or an egui offscreen harness that does not exist here).
