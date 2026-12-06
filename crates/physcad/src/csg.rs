@@ -123,7 +123,7 @@ fn mesh_to_manifold(m: &Mesh64) -> Result<Manifold, KernelError> {
 
 /// Kernel output in f64: welded positions + triangle index triples
 /// (welded by construction — manifold deduplicates vertices itself).
-fn kernel_mesh_f64(manifold: &Manifold) -> (Vec<DVec3>, Vec<[u32; 3]>) {
+pub(crate) fn kernel_mesh_f64(manifold: &Manifold) -> (Vec<DVec3>, Vec<[u32; 3]>) {
     let (props, n_props, tris) = manifold.to_mesh_f64();
     debug_assert!(n_props >= 3);
     let nv = tris.iter().map(|&i| i as usize).max().map_or(0, |m| m + 1);
@@ -487,6 +487,13 @@ pub struct Evaluated {
     /// live solid features by id (construction features and M11
     /// joints are absent; suppressed features never made it to the cache)
     pub solids: std::collections::BTreeMap<FeatureId, Manifold>,
+    /// M12d: the declaring face table each live solid was built with,
+    /// already transformed by the feature's own placement (component/
+    /// rotcomponent/placed arms) — the per-component records the
+    /// interference face-pair attribution classifies against
+    /// (docs/NAMING.md M12d). Same records, same order: no second
+    /// table is derived.
+    pub tables: std::collections::BTreeMap<FeatureId, FaceTable>,
 }
 
 /// Evaluate the whole DAG and keep every intermediate kernel manifold.
@@ -965,12 +972,14 @@ pub fn evaluate_dag_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Evalua
     }
     // M11: hand back the per-feature cache manifolds too (clones share
     // kernel internals; no geometry is rebuilt).
-    let solids: std::collections::BTreeMap<FeatureId, Manifold> = graph
-        .features
-        .iter()
-        .enumerate()
-        .filter_map(|(p, f)| cache[p].clone().map(|m| (f.id, m)))
-        .collect();
+    let mut solids: std::collections::BTreeMap<FeatureId, Manifold> = Default::default();
+    let mut tables_by_id: std::collections::BTreeMap<FeatureId, FaceTable> = Default::default();
+    for (p, f) in graph.features.iter().enumerate() {
+        if let Some(m) = cache[p].clone() {
+            solids.insert(f.id, m);
+            tables_by_id.insert(f.id, tables[p].clone());
+        }
+    }
     Ok(Evaluated {
         root: Solid {
             mesh,
@@ -981,6 +990,7 @@ pub fn evaluate_dag_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Evalua
             table: tables[root].clone(),
         },
         solids,
+        tables: tables_by_id,
     })
 }
 
