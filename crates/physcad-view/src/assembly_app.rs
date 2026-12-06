@@ -48,6 +48,21 @@
 //! placements back; WARN rows carry the engine's verbatim lines).
 //! Cancel is a pure no-op on the model (gated). Drag UX and
 //! expression input stay resisted.
+//!
+//! M12c adds joint CREATION: `New joint` opens a two-row operand pick
+//! (component rows plus a caxis/cplane datum section; first/second
+//! highlighted, optional third mover pick + mm field). The five joint
+//! kinds are offered ONLY where the CLI parser's own grammar guards
+//! pass for the picks — the arity and operand-kind checks run through
+//! `physcad::model::joint_arity_guard`/`joint_admission` (the very
+//! functions the file parser delegates to; refusal strings verbatim,
+//! shown on hover of the grayed kind — honest-disabled law). Create
+//! pushes the admitted `Joint` node through the EXISTING timeline
+//! primitive `Timeline::push` (the same primitive the parser uses —
+//! one mutation path; gate: created canonical model byte-identical to
+//! the hand-authored joint file) and AUTO RE-SOLVES through the
+//! unchanged Solve verb (M12b seam). A UNSOLVED solve keeps the written
+//! joint (the engine never drops joint nodes); Cancel is a model no-op.
 
 use std::path::PathBuf;
 
@@ -174,6 +189,26 @@ pub struct JointFaceRow {
     pub warn: String,
 }
 
+/// M12c: a caxis/cplane row the joint-creation pick can land on
+/// (`F{id}` key — the same key the joint heads print for operands).
+#[derive(Clone, Debug)]
+pub struct DatumRow {
+    pub id: FeatureId,
+    pub key: String,
+    pub kind_word: &'static str, // "caxis" | "cplane"
+    pub name: String,
+}
+
+/// M12c: one joint kind's offer for the CURRENT picks. `refusal:
+/// Some(line)` means grayed-out: the line is the CLI parser's guard
+/// refusal VERBATIM (arity or operand-kind), shown on hover.
+#[derive(Clone, Debug)]
+pub struct JointOffer {
+    pub kind: JointKind,
+    pub label: String, // candidate head preview, e.g. "fixed(pa, lb2)"
+    pub refusal: Option<String>,
+}
+
 pub struct AssemblyApp {
     camera: OrbitCamera,
     pub model: Model,
@@ -200,6 +235,16 @@ pub struct AssemblyApp {
     /// auto re-solves; Cancel leaves the model untouched.
     pub edit_target: Option<FeatureId>,
     pub edit_pose: [f64; 6],
+    /// M12c: joint creation — first/second operand picks (two-row
+    /// selection), optional third mover pick, mm (offset/radius)
+    /// field, and the caxis/cplane rows the pick can land on. Offers
+    /// come from the CLI's own guards (see joint_offer).
+    pub joint_create_open: bool,
+    pub joint_pick1: Option<FeatureId>,
+    pub joint_pick2: Option<FeatureId>,
+    pub joint_mover: Option<FeatureId>,
+    pub joint_mm: f64,
+    pub datum_rows: Vec<DatumRow>,
 }
 
 /// Root assembly parts, id-sorted — the same component order the BOM
@@ -274,6 +319,12 @@ impl AssemblyApp {
             last_js: None,
             edit_target: None,
             edit_pose: [0.0; 6],
+            joint_create_open: false,
+            joint_pick1: None,
+            joint_pick2: None,
+            joint_mover: None,
+            joint_mm: 0.0,
+            datum_rows: Vec::new(),
         };
         app.rebuild_rows();
         app.rebuild_scene()?;
@@ -386,6 +437,25 @@ impl AssemblyApp {
                 }
             })
             .collect();
+        // M12c: caxis/cplane rows for the joint-creation pick, id order.
+        let mut drows: Vec<DatumRow> = self
+            .model
+            .graph
+            .features
+            .iter()
+            .filter(|f| f.op.is_construction())
+            .map(|f| DatumRow {
+                id: f.id,
+                key: format!("F{}", f.id.0),
+                kind_word: match &f.op {
+                    GeoNode::CAxis { .. } => "caxis",
+                    _ => "cplane",
+                },
+                name: f.name.clone(),
+            })
+            .collect();
+        drows.sort_by_key(|r| r.id);
+        self.datum_rows = drows;
     }
 
     /// Evaluate the assembly through the same DAG path the CLI reports
@@ -702,6 +772,252 @@ impl AssemblyApp {
         Ok(())
     }
 
+    // ---- M12c: joint creation --------------------------------------
+
+    /// Open the joint-creation pick. No model mutation until Create.
+    pub fn begin_joint_creation(&mut self) {
+        self.joint_create_open = true;
+        self.joint_pick1 = None;
+        self.joint_pick2 = None;
+        self.joint_mover = None;
+        self.joint_mm = 0.0;
+        self.set_status(
+            "joint creation: pick operand 1 (component / caxis / cplane row)",
+            false,
+        );
+    }
+
+    /// Cancel: picks cleared, creation closed — the model is NOT
+    /// touched (gate: canonical bytes identical, solver never ran).
+    pub fn cancel_joint_creation(&mut self) {
+        if self.joint_create_open {
+            self.joint_create_open = false;
+            self.joint_pick1 = None;
+            self.joint_pick2 = None;
+            self.joint_mover = None;
+            self.joint_mm = 0.0;
+            self.set_status("joint creation cancelled \u{2014} model untouched", false);
+        }
+    }
+
+    /// Row click while creation is open: the clicked row fills the
+    /// next free slot (first -> second -> mover); clicking an already
+    /// picked row releases that slot. Any real feature may be picked —
+    /// wrong kinds are refused by the GRAMMAR (offers grayed with the
+    /// CLI's verbatim refusal), never by a viewer-side prefilter.
+    pub fn pick_joint_operand(&mut self, id: FeatureId) -> Result<(), String> {
+        if self.model.graph.feature(id).is_none() {
+            return Err(format!("no feature {id} to pick"));
+        }
+        let held = [self.joint_pick1, self.joint_pick2, self.joint_mover]
+            .iter()
+            .position(|s| *s == Some(id));
+        if let Some(k) = held {
+            match k {
+                0 => {
+                    self.joint_pick1 = None;
+                    self.joint_pick2 = None;
+                    self.joint_mover = None;
+                }
+                1 => {
+                    self.joint_pick2 = None;
+                    self.joint_mover = None;
+                }
+                _ => self.joint_mover = None,
+            }
+            self.set_status(format!("joint pick released {id}"), false);
+            return Ok(());
+        }
+        let (slot, word) = if self.joint_pick1.is_none() {
+            (1, "operand 1")
+        } else if self.joint_pick2.is_none() {
+            (2, "operand 2")
+        } else if self.joint_mover.is_none() {
+            (3, "mover")
+        } else {
+            self.set_status(
+                "joint picks full \u{2014} click a picked row to release it",
+                false,
+            );
+            return Ok(());
+        };
+        self.set_joint_slot(slot, Some(id))?;
+        let name = self
+            .model
+            .graph
+            .feature(id)
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        self.set_status(format!("joint {word} = {id} {name}"), false);
+        Ok(())
+    }
+
+    /// Explicit slot set (1 = first operand, 2 = second, 3 = mover).
+    /// Slots fill in order: setting a deeper slot needs the earlier
+    /// ones (the candidate arg list is positional — grammar order).
+    pub fn set_joint_slot(&mut self, slot: usize, id: Option<FeatureId>) -> Result<(), String> {
+        if !(1..=3).contains(&slot) {
+            return Err("joint slot must be 1, 2 or 3".to_string());
+        }
+        if let Some(id) = id
+            && self.model.graph.feature(id).is_none()
+        {
+            return Err(format!("no feature {id} to pick"));
+        }
+        if slot > 1 && id.is_some() {
+            let prior = if slot == 2 {
+                self.joint_pick1
+            } else {
+                self.joint_pick2
+            };
+            if prior.is_none() {
+                return Err(format!(
+                    "joint operand {slot} requires operand {}",
+                    slot - 1
+                ));
+            }
+        }
+        // release this feature from any other slot (a feature may
+        // legitimately hold several slots; the grammar says if that
+        // means anything)
+        for (k, s) in [
+            (1, &mut self.joint_pick1),
+            (2, &mut self.joint_pick2),
+            (3, &mut self.joint_mover),
+        ] {
+            if k != slot && id.is_some() && *s == id {
+                *s = None;
+            }
+        }
+        match slot {
+            1 => self.joint_pick1 = id,
+            2 => self.joint_pick2 = id,
+            _ => self.joint_mover = id,
+        }
+        // a released shallower slot also releases the deeper ones
+        if slot == 1 && id.is_none() {
+            self.joint_pick2 = None;
+            self.joint_mover = None;
+        }
+        if slot == 2 && id.is_none() {
+            self.joint_mover = None;
+        }
+        Ok(())
+    }
+
+    /// The candidate positional arg arrays for `kind` from the
+    /// CURRENT picks (grammar order; the mm slot counts only once a
+    /// mover is picked — the offset/radius operand attaches to the
+    /// 3-operand form, exactly as the file grammar requires).
+    fn joint_candidate_args(&self, kind: JointKind) -> (Vec<String>, Vec<FeatureId>, Vec<f64>) {
+        let mut names: Vec<String> = Vec::new();
+        let mut ops: Vec<FeatureId> = Vec::new();
+        let mut vals: Vec<f64> = Vec::new();
+        for slot in [self.joint_pick1, self.joint_pick2, self.joint_mover] {
+            match slot {
+                Some(id) => {
+                    names.push(
+                        self.model
+                            .graph
+                            .feature(id)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_default(),
+                    );
+                    ops.push(id);
+                    vals.push(0.0);
+                }
+                // positional arg list stops at the first hole
+                None => break,
+            }
+        }
+        // numeric operand slot: distance kinds always carry it once
+        // the mover is picked; coincident_plane only when nonzero
+        // (a zero written offset emits the 3-arg form).
+        if ops.len() == 3
+            && (matches!(kind, JointKind::Distance | JointKind::DistanceAxial)
+                || (kind == JointKind::CoincidentPlane && self.joint_mm != 0.0))
+        {
+            names.push(String::new());
+            ops.push(FeatureId(0));
+            vals.push(self.joint_mm);
+        }
+        (names, ops, vals)
+    }
+
+    /// The offered kinds: the CLI parser's OWN guards on the candidate
+    /// picks — arity first (`joint_arity_guard`), then operand kinds
+    /// (`joint_admission`), exactly the parser's order. A kind whose
+    /// guards fail is grayed and carries the refusal VERBATIM.
+    pub fn joint_offer(&self) -> Vec<JointOffer> {
+        [
+            JointKind::Fixed,
+            JointKind::CoincidentAxis,
+            JointKind::CoincidentPlane,
+            JointKind::Distance,
+            JointKind::DistanceAxial,
+        ]
+        .iter()
+        .map(|kind| {
+            let call = kind_word(*kind);
+            let (names, ops, vals) = self.joint_candidate_args(*kind);
+            let refusal = physcad::model::joint_arity_guard(call, ops.len())
+                .and_then(|_| {
+                    physcad::model::joint_admission(call, &self.model.graph, &names, &ops, &vals)
+                        .map(|_| ())
+                })
+                .err();
+            let head = {
+                let show: Vec<String> = ops.iter().take(3).map(|i| format!("{i}")).collect();
+                let mut head = format!("{call}({})", show.join(", "));
+                if names.len() == 4 {
+                    head.replace_range(head.len() - 1.., &format!(", {:.6})", self.joint_mm));
+                }
+                head
+            };
+            JointOffer {
+                kind: *kind,
+                label: head,
+                refusal,
+            }
+        })
+        .collect()
+    }
+
+    /// Create: the admitted `Joint` node is pushed through the
+    /// EXISTING timeline primitive `Timeline::push` — the same
+    /// primitive the file parser uses to declare a joint (ONE
+    /// mutation path; no viewer-side grammar) — then auto re-solves
+    /// through the unchanged Solve verb (M12b seam). A joint node the
+    /// solver reports UNSOLVED STAYS written: the engine never drops
+    /// joint features, and never writes placements back for it.
+    /// Refusals are the guards', verbatim; a refused create leaves the
+    /// model byte-identical.
+    pub fn create_joint(&mut self, kind: JointKind) -> Result<FeatureId, String> {
+        let call = kind_word(kind);
+        let (names, ops, vals) = self.joint_candidate_args(kind);
+        // the CLI's guards, in the CLI's order (refusal verbatim)
+        physcad::model::joint_arity_guard(call, ops.len())?;
+        let node = physcad::model::joint_admission(call, &self.model.graph, &names, &ops, &vals)?;
+        // deterministic node name: first free `joint{N}`
+        let mut n = 1usize;
+        let name = loop {
+            let cand = format!("joint{n}");
+            if self.model.graph.find(&cand).is_none() {
+                break cand;
+            }
+            n += 1;
+        };
+        let id = self.model.graph.push(&name, node)?;
+        self.joint_create_open = false;
+        self.joint_pick1 = None;
+        self.joint_pick2 = None;
+        self.joint_mover = None;
+        self.joint_mm = 0.0;
+        self.solve(); // auto re-solve: the existing Solve verb, unchanged
+        self.status = format!("joint created: J{} {name} ({call}) | {}", id.0, self.status);
+        Ok(id)
+    }
+
     /// Final viewport color for scene item `idx` (selection highlight:
     /// the picked component mixes 50% toward white).
     pub fn item_color(&self, idx: usize) -> [f32; 3] {
@@ -749,6 +1065,8 @@ impl eframe::App for AssemblyApp {
                         .small(),
                 );
                 let mut picked: Option<Option<FeatureId>> = None;
+                let mut jpick: Option<FeatureId> = None;
+                let creating = self.joint_create_open;
                 egui::ScrollArea::vertical()
                     .max_height(ui.available_height() * 0.42)
                     .auto_shrink([false, false])
@@ -760,6 +1078,19 @@ impl eframe::App for AssemblyApp {
                             let place = row.placement.clone();
                             let warn = row.warn.clone();
                             let is_sel = self.selected == Some(id);
+                            // M12c: two-row selection marks while
+                            // joint creation is open (first/second/
+                            // mover highlighted separately)
+                            let jslot = creating.then(|| {
+                                [
+                                    (self.joint_pick1, "1"),
+                                    (self.joint_pick2, "2"),
+                                    (self.joint_mover, "3"),
+                                ]
+                                .into_iter()
+                                .find(|(s, _)| *s == Some(id))
+                                .map(|(_, w)| w)
+                            });
                             // state cell visibility per index (checkbox
                             // state lives in self.visible; find the
                             // scene item for this component)
@@ -769,12 +1100,24 @@ impl eframe::App for AssemblyApp {
                                 if ui
                                     .add(
                                         egui::Button::new(egui::RichText::new(&key).monospace())
-                                            .selected(is_sel)
+                                            .selected(is_sel || jslot.flatten().is_some())
                                             .min_size(egui::vec2(40.0, 0.0)),
                                     )
                                     .clicked()
                                 {
-                                    picked = Some(if is_sel { None } else { Some(id) });
+                                    if creating {
+                                        jpick = Some(id);
+                                    } else {
+                                        picked = Some(if is_sel { None } else { Some(id) });
+                                    }
+                                }
+                                if let Some(w) = jslot.flatten() {
+                                    ui.label(
+                                        egui::RichText::new(format!("#{w}"))
+                                            .monospace()
+                                            .small()
+                                            .color(egui::Color32::from_rgb(110, 200, 130)),
+                                    );
                                 }
                                 ui.label(egui::RichText::new(body).monospace().small());
                                 ui.label(egui::RichText::new(place).monospace().small());
@@ -805,6 +1148,9 @@ impl eframe::App for AssemblyApp {
                     if let Some(id) = self.selected {
                         self.set_status(format!("picked A{}", id.0), false);
                     }
+                }
+                if let Some(id) = jpick {
+                    let _ = self.pick_joint_operand(id);
                 }
 
                 ui.separator();
@@ -897,6 +1243,124 @@ impl eframe::App for AssemblyApp {
                             self.cancel_pose_edit();
                         }
                     });
+                }
+                // M12c: joint creation. Offers are gated by the CLI
+                // parser's OWN guards on the current picks: a kind
+                // whose arity/operand-kind guard fails is grayed and
+                // carries the refusal VERBATIM on hover (honest-
+                // disabled law). Create pushes the admitted Joint node
+                // via the existing Timeline::push primitive and auto
+                // re-solves (M12b seam).
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("JOINT CREATE")
+                            .strong()
+                            .color(egui::Color32::from_rgb(190, 190, 200)),
+                    );
+                    if self.joint_create_open {
+                        if ui.button("Cancel creation").clicked() {
+                            self.cancel_joint_creation();
+                        }
+                    } else if ui.button("New joint").clicked() {
+                        self.begin_joint_creation();
+                    }
+                });
+                if self.joint_create_open {
+                    let show = |app: &Self, id: Option<physcad::timeline::FeatureId>| -> String {
+                        match id {
+                            Some(id) => {
+                                let n = app
+                                    .model
+                                    .graph
+                                    .feature(id)
+                                    .map(|f| f.name.clone())
+                                    .unwrap_or_default();
+                                format!("{id} {n}")
+                            }
+                            None => "\u{2014}".to_string(),
+                        }
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "1: {}   2: {}   mover: {}",
+                            show(self, self.joint_pick1),
+                            show(self, self.joint_pick2),
+                            show(self, self.joint_mover)
+                        ))
+                        .monospace()
+                        .small(),
+                    );
+                    if !self.datum_rows.is_empty() {
+                        ui.label(egui::RichText::new("DATUMS (caxis/cplane)").weak().small());
+                        let mut jp: Option<FeatureId> = None;
+                        let rows = self.datum_rows.clone();
+                        ui.vertical(|ui| {
+                            for r in rows {
+                                let picked = self.joint_pick1 == Some(r.id)
+                                    || self.joint_pick2 == Some(r.id)
+                                    || self.joint_mover == Some(r.id);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(format!(
+                                                "{} {} {}",
+                                                r.key, r.kind_word, r.name
+                                            ))
+                                            .monospace()
+                                            .small(),
+                                        )
+                                        .selected(picked),
+                                    )
+                                    .clicked()
+                                {
+                                    jp = Some(r.id);
+                                }
+                            }
+                        });
+                        if let Some(id) = jp {
+                            let _ = self.pick_joint_operand(id);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("offset / radius (mm)").weak().small());
+                        ui.add(
+                            egui::DragValue::new(&mut self.joint_mm)
+                                .speed(0.25)
+                                .max_decimals(4),
+                        );
+                    });
+                    let offers = self.joint_offer();
+                    let mut create: Option<JointKind> = None;
+                    for off in &offers {
+                        let label = format!("create {}", off.label);
+                        match &off.refusal {
+                            None => {
+                                if ui
+                                    .button(egui::RichText::new(label).monospace().small())
+                                    .clicked()
+                                {
+                                    create = Some(off.kind);
+                                }
+                            }
+                            Some(reason) => {
+                                let r = ui.add_enabled(
+                                    false,
+                                    egui::Button::new(
+                                        egui::RichText::new(format!("{label} \u{2014} refused"))
+                                            .monospace()
+                                            .weak(),
+                                    ),
+                                );
+                                r.on_hover_text(reason.clone());
+                            }
+                        }
+                    }
+                    if let Some(kind) = create
+                        && let Err(e) = self.create_joint(kind)
+                    {
+                        self.set_status(format!("joint create refused: {e}"), true);
+                    }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     let rt = if self.status_err {
