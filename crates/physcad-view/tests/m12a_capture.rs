@@ -1,0 +1,447 @@
+//! M12a gates: the assembly window's state face verified headless
+//! (component rows, verbatim face words, single-pick selection, the
+//! one-path Solve anchor, CARRIED surfacing), plus the 3-stage
+//! headless capture tier:
+//!   stage 1 list idle   — as-written m11c demo (steel/copper/amber/
+//!                         violet, movers UNSOLVED in the rows);
+//!   stage 2 solved      — after the Solve verb (blue/green/cyan/
+//!                         magenta, WARN face words, mate drops
+//!                         re-derived in pixels);
+//!   stage 3 clash       — m11-assembly solved + Interference on: the
+//!                         amber AND-collar marker brackets the
+//!                         designed 4800 mm^3 bite (M11 scanline law).
+//! The component LIST window itself has no egui pixels headless (no
+//! display): its face is state-gated here, exactly like the M8b
+//! timeline window precedent (m8b_smoke.rs).
+
+use std::path::Path;
+
+use physcad_view::assembly_app::{AssemblyApp, CLASH_COLOR};
+use physcad_view::sha256::sha256_hex;
+
+fn app_for(example: &str) -> AssemblyApp {
+    let path = format!("{}/../../examples/{example}", env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(&path).expect("example model readable");
+    let model = physcad::model::parse_model(&src, &path).expect("parses");
+    AssemblyApp::new(model, path.into()).expect("assembly window state builds")
+}
+
+// ---- 1. list rows, stable key order, idle face words ---------------
+
+#[test]
+fn component_rows_stable_order_and_idle_words() {
+    let app = app_for("m11c-mates.pcm");
+    let keys: Vec<&str> = app.comp_rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["A5", "A6", "A7", "A8"],
+        "id order, never file position"
+    );
+    let bodies: Vec<&str> = app.comp_rows.iter().map(|r| r.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "B1 plate_body",
+            "B2 blk_body",
+            "B3 post_body",
+            "B4 pin_body"
+        ],
+        "Body column carries the BOM body key (NAMING.md)"
+    );
+    let place: Vec<&str> = app.comp_rows.iter().map(|r| r.placement.as_str()).collect();
+    assert_eq!(
+        place,
+        ["\u{2014}", "T", "T\u{b7}R", "T"],
+        "plate at origin, block translated, post translated+tilted, pin translated"
+    );
+    let states: Vec<&str> = app.comp_rows.iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        ["FIXED", "UNSOLVED", "UNSOLVED", "UNSOLVED"],
+        "idle: grounded part FIXED, movers UNSOLVED until the engine answers"
+    );
+    // joint face rows, idle: kind heads mirror the solve readout format
+    let jr: Vec<(&str, &str)> = app
+        .joint_rows
+        .iter()
+        .map(|r| (r.head.as_str(), r.word))
+        .collect();
+    assert_eq!(
+        jr,
+        [
+            ("coincident_plane(F9, F10, A6)", "UNSOLVED"),
+            ("coincident_axis(F11, F12, A7)", "UNSOLVED"),
+            ("distance_axial(F11, F12, A7, 20.000000)", "UNSOLVED"),
+            ("distance(F13, F14, A8, 18.000000)", "UNSOLVED"),
+        ]
+    );
+    // one scene item per component, no clash markers yet
+    assert_eq!(app.scene.len(), 4);
+    assert_eq!(app.comp_of.iter().flatten().count(), 4);
+}
+
+// ---- 2. Solve: one-path law (engine body + anchor) + face words ----
+
+#[test]
+fn solve_uses_engine_path_and_shows_anchor_and_face_words() {
+    let mut app = app_for("m11c-mates.pcm");
+    app.solve();
+    // the exact `physcad solve` body (solve_text) is what the GUI ran
+    let srcfile = format!(
+        "{}/../../examples/m11c-mates.pcm",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let cli_model = app_for("m11c-mates.pcm").model;
+    let (cli_text, js) = physcad::joint::solve_text(&cli_model, &srcfile).expect("CLI solve body");
+    let want_sha = sha256_hex(cli_text.as_bytes());
+    assert_eq!(app.last_sha.as_deref(), Some(want_sha.as_str()));
+    assert_eq!(app.last_solve_text.as_deref(), Some(cli_text.as_str()));
+    assert!(
+        app.status.contains("all joints converged")
+            && app
+                .status
+                .contains(&format!("sha256 {}..", &want_sha[..16])),
+        "status carries converged + sha anchor: {}",
+        app.status
+    );
+    assert!(
+        app.status.contains("FIXED 0")
+            && app.status.contains("SOLVED 0")
+            && app.status.contains("WARN 4")
+            && app.status.contains("CARRIED 0")
+            && app.status.contains("UNSOLVED 0"),
+        "face-word counts: {}",
+        app.status
+    );
+    assert!(js.all_solved, "CLI agrees the demo solves");
+    // per-joint face words: every m11c mate row carries a WARN fill
+    let words: Vec<&str> = app.joint_rows.iter().map(|r| r.word).collect();
+    assert_eq!(words, ["WARN", "WARN", "WARN", "WARN"]);
+    assert!(
+        app.joint_rows
+            .iter()
+            .all(|r| r.warn.starts_with("WARN under-constrained:"))
+    );
+    // component states: grounded FIXED, movers WARN (worst word wins)
+    let states: Vec<&str> = app.comp_rows.iter().map(|r| r.state).collect();
+    assert_eq!(states, ["FIXED", "WARN", "WARN", "WARN"]);
+    // placement markers re-read from the solved model (movers rewritten
+    // to `placed` in place): post lands axis-aligned, so T only
+    let place: Vec<&str> = app.comp_rows.iter().map(|r| r.placement.as_str()).collect();
+    assert_eq!(place, ["\u{2014}", "T", "T", "T"]);
+    // the applied model equals the CLI's applied solve, byte-identical
+    let mut cli_model = app_for("m11c-mates.pcm").model;
+    physcad::joint::solve_joints(&mut cli_model).expect("CLI apply");
+    assert_eq!(
+        physcad::model::canonical_pcm(&app.model).unwrap(),
+        physcad::model::canonical_pcm(&cli_model).unwrap(),
+        "GUI apply == CLI apply (one path, byte-identical)"
+    );
+    assert!(
+        app.solved_view,
+        "solved palette active after a converged solve"
+    );
+}
+
+// ---- 3. fixed() joints, interference AND-collars (M11 laws) --------
+
+#[test]
+fn fixed_joint_reports_fixed_and_interference_draws_collar() {
+    let mut app = app_for("m11-assembly.pcm");
+    let states: Vec<&str> = app.comp_rows.iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        ["FIXED", "FIXED", "FIXED"],
+        "fixed(lb1, pa) mover + unjointed parts: all zero-solver FIXED, idle"
+    );
+    app.solve();
+    assert!(
+        app.status.contains("all joints converged"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("FIXED 1"), "{}", app.status);
+    app.toggle_interference();
+    assert!(
+        app.status.contains("interferences: 1 of 3 pair(s)"),
+        "{}",
+        app.status
+    );
+    let marker = app
+        .scene
+        .iter()
+        .find(|i| i.name.starts_with("interference A3 x A4"))
+        .expect("amber collar for the designed bite");
+    assert!(
+        marker.name.contains("4800.000 mm^3"),
+        "collar names the exact kernel AND volume: {}",
+        marker.name
+    );
+    let midx = app
+        .scene
+        .iter()
+        .position(|i| std::ptr::eq(i, marker))
+        .unwrap();
+    assert_eq!(app.item_color(midx), CLASH_COLOR);
+    assert_eq!(app.scene.len(), 4, "3 components + 1 collar");
+    // toggle back off
+    app.toggle_interference();
+    assert_eq!(app.scene.len(), 3);
+}
+
+// ---- 4. CARRIED surfaces from the engine's honest refusal ----------
+
+#[test]
+fn carried_joint_reports_carried() {
+    let src = "b1 = box(10, 10, 10)\n\
+        c1@2 = component(b1, 1, 0, 0)\n\
+        ax1@3 = caxis(0, 0, 0, 0, 10, 0)\n\
+        ax2@4 = caxis(5, 0, 0, 5, 10, 0)\n\
+        asm@5 = assembly(c1)\n\
+        jx@6 = coincident_axis(ax1, ax2)\n";
+    let model = physcad::model::parse_model(src, "carried.pcm").expect("parses");
+    let mut app = AssemblyApp::new(model, "carried.pcm".into()).expect("builds");
+    app.solve();
+    let words: Vec<&str> = app.joint_rows.iter().map(|r| r.word).collect();
+    assert_eq!(words, ["CARRIED"], "2-operand joint: engine's honest word");
+    assert!(
+        app.status.contains("CARRIED 1") && app.status.contains("all joints converged"),
+        "{}",
+        app.status
+    );
+    let states: Vec<&str> = app.comp_rows.iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        ["FIXED"],
+        "carried joint moves nothing: part stays FIXED"
+    );
+}
+
+// ---- 5. single-pick selection --------------------------------------
+
+#[test]
+fn selection_is_single_pick_and_highlights_viewport() {
+    let mut app = app_for("m11c-mates.pcm");
+    let idx_of = |id: u32| {
+        app.comp_of
+            .iter()
+            .position(|c| c.is_some_and(|c| c.0 == id))
+            .unwrap()
+    };
+    let i5 = idx_of(5);
+    let i6 = idx_of(6);
+    let base5 = app.item_color(i5);
+    app.select(Some(physcad::timeline::FeatureId(5)));
+    let hi5 = app.item_color(i5);
+    assert_ne!(base5, hi5, "picked component paints highlighted");
+    assert_eq!(
+        app.item_color(i6),
+        app.scene[i6].color,
+        "unpicked untouched"
+    );
+    // single pick: picking A6 replaces A5, never adds
+    app.select(Some(physcad::timeline::FeatureId(6)));
+    assert_eq!(app.selected, Some(physcad::timeline::FeatureId(6)));
+    assert_eq!(
+        app.item_color(i5),
+        base5,
+        "A5 back to base after replace-pick"
+    );
+    // re-clicking the picked row clears the pick
+    app.select(Some(physcad::timeline::FeatureId(6)));
+    assert_eq!(app.selected, None);
+    assert_eq!(app.item_color(i6), app.scene[i6].color);
+}
+
+// ---- 6. capture tier: 3 stages, pixel-gated like M11/M11c ----------
+
+fn classify(px: &image::Rgba<u8>) -> &'static str {
+    // same sampled thresholds as the M11c gate (identical palette)
+    let [r, g, b, _] = px.0;
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    if g > r + 40 && b > r + 40 {
+        "cyan"
+    } else if g > r + 30 && b <= r + 40 {
+        "green"
+    } else if b > r + 25 && r > g + 25 {
+        "violet"
+    } else if b > r + 25 && g >= r - 5 {
+        "blue"
+    } else if r > g + 50 && b > g + 25 {
+        "magenta"
+    } else if r > g + 25 && g > b + 20 {
+        "copper"
+    } else if r >= g && g > b + 60 {
+        "amber"
+    } else if (r - g).abs() <= 12 && (g - b).abs() <= 16 && r < 225 && r > 60 {
+        "steel"
+    } else {
+        "other"
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Stage {
+    counts: std::collections::BTreeMap<&'static str, u32>,
+    bb: std::collections::BTreeMap<&'static str, (u32, u32, u32, u32)>,
+}
+
+fn render_stage(items: &[physcad_view::scene::SceneItem], out: &str, w: u32, h: u32) -> Stage {
+    let camera = physcad::camera::OrbitCamera {
+        target: glam::Vec3::new(0.0, 1.15, 0.0),
+        distance: 10.5,
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: 0.45,
+        ..Default::default()
+    };
+    let report =
+        physcad_view::renderer::render_scene_png_with_camera(items, Path::new(out), w, h, camera)
+            .expect("offscreen capture must succeed (llvmpipe Vulkan fallback)");
+    eprintln!(
+        "adapter: {} ({} / {})",
+        report.adapter_name, report.adapter_device_type, report.adapter_backend
+    );
+    let img = image::open(out).expect("written PNG must decode");
+    assert_eq!((img.width(), img.height()), (w, h));
+    let rgba = img.to_rgba8();
+    let mut st = Stage {
+        counts: Default::default(),
+        bb: Default::default(),
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let c = classify(rgba.get_pixel(x, y));
+            *st.counts.entry(c).or_default() += 1;
+            if c == "other" {
+                continue;
+            }
+            let e = st.bb.entry(c).or_insert((w, h, 0, 0));
+            e.0 = e.0.min(x);
+            e.1 = e.1.min(y);
+            e.2 = e.2.max(x);
+            e.3 = e.3.max(y);
+        }
+    }
+    eprintln!("stage {out}: counts {:?}", st.counts);
+    st
+}
+
+fn big(st: &Stage, cls: &str, min: u32) {
+    assert!(
+        st.counts.get(cls).copied().unwrap_or(0) > min,
+        "{cls} must be a big visible blob, counts: {:?}",
+        st.counts
+    );
+}
+
+#[test]
+fn assembly_window_captures_three_stages() {
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+
+    // ---- stage 1: list idle (as written) ----------------------------
+    let idle_app = app_for("m11c-mates.pcm");
+    let out1 = format!("{tmp}/physcad-m12a-idle.png");
+    let s1 = render_stage(&idle_app.scene, &out1, 960, 540);
+    for c in ["steel", "copper", "amber", "violet"] {
+        big(&s1, c, 1200);
+    }
+    assert_eq!(
+        idle_app.scene.len(),
+        4,
+        "one item per component, no collars"
+    );
+    // idle geometry facts: the block floats ABOVE the plate (its
+    // bottom silhouette is above the plate's top silhouette)
+    let gap_before = s1.bb["steel"].1 as i64 - s1.bb["copper"].3 as i64;
+    eprintln!("idle: copper-above-steel gap {gap_before} px");
+    assert!(gap_before >= 20, "block floats 28 mm above the plate");
+    // and the post base floats above the plate top
+    assert!(
+        (s1.bb["amber"].3 as i64) < (s1.bb["steel"].1 as i64) - 15,
+        "post base floats above the plate top"
+    );
+
+    // ---- stage 2: solved (the Solve verb's pixels) -------------------
+    let mut solved_app = app_for("m11c-mates.pcm");
+    solved_app.solve();
+    assert!(solved_app.solved_view);
+    let out2 = format!("{tmp}/physcad-m12a-solved.png");
+    let s2 = render_stage(&solved_app.scene, &out2, 960, 540);
+    for c in ["blue", "green", "cyan", "magenta"] {
+        big(&s2, c, 1200);
+    }
+    assert!(
+        s2.counts.get("amber").copied().unwrap_or(0) < 200,
+        "no amber component and NO clash collar in the solved stage: {:?}",
+        s2.counts
+    );
+    // solved facts: block sits ON the plate (silhouettes overlap),
+    // post base at the pinned station (plate mid-height)
+    let overlap_after = s2.bb["green"].3 as i64 - s2.bb["blue"].1 as i64;
+    eprintln!("solved: green-on-blue overlap {overlap_after} px");
+    assert!(overlap_after >= 20, "block sits on the plate top plane");
+    let blue_mid = ((s2.bb["blue"].1 + s2.bb["blue"].3) / 2) as i64;
+    assert!(
+        (s2.bb["cyan"].3 as i64 - blue_mid).abs() <= 12,
+        "post base at the pinned axial station (plate mid-height)"
+    );
+    // cross-stage drops, same camera + same ground rest: plate
+    // silhouette height calibrates mm/py (12*cos + 40*sin at pitch .45)
+    let mm_py = (s2.bb["blue"].3 - s2.bb["blue"].1) as f64 / 28.2;
+    let rel = |st: &Stage, mv: &str, plate: &str| -> f64 {
+        ((st.bb[mv].1 + st.bb[mv].3) as f64 - (st.bb[plate].1 + st.bb[plate].3) as f64) / 2.0
+    };
+    for (mv1, mv2, mm) in [
+        ("copper", "green", 28.0),
+        ("amber", "cyan", 28.0),
+        ("violet", "magenta", 14.0),
+    ] {
+        let dy = rel(&s2, mv2, "blue") - rel(&s1, mv1, "steel");
+        eprintln!("drop {mv1}->{mv2}: {dy:.1} px (expect ~{:.0})", mm * mm_py);
+        assert!(
+            (dy - mm * mm_py).abs() <= mm * mm_py * 0.25,
+            "{mv2} fell ~{mm} mm onto its mate"
+        );
+    }
+    // stage 2 at a second size (precedent supports 1280x720)
+    let out2b = format!("{tmp}/physcad-m12a-solved-1280.png");
+    let s2b = render_stage(&solved_app.scene, &out2b, 1280, 720);
+    for c in ["blue", "green", "cyan", "magenta"] {
+        big(&s2b, c, 2000);
+    }
+
+    // ---- stage 3: clash-highlighted (M11 AND-collar scanline) -------
+    let mut clash_app = app_for("m11-assembly.pcm");
+    clash_app.solve();
+    clash_app.toggle_interference();
+    let out3 = format!("{tmp}/physcad-m12a-clash.png");
+    let s3 = render_stage(&clash_app.scene, &out3, 960, 540);
+    big(&s3, "blue", 5000); // plate
+    big(&s3, "green", 1000); // biting lug (palette slot 2)
+    assert!(
+        s3.counts.get("cyan").copied().unwrap_or(0) > 200,
+        "touching lug visible"
+    );
+    assert!(
+        s3.counts.get("amber").copied().unwrap_or(0) > 500,
+        "amber AND-collar: {:?}",
+        s3.counts
+    );
+    // M11 scanline law: a horizontal line through the collar crosses
+    // blue | amber | green | amber | blue (the bite bracketed by plate)
+    let mid = ((s3.bb["amber"].1 + s3.bb["amber"].3) / 2) as u32;
+    let rgba3 = image::open(&out3).unwrap().to_rgba8();
+    let mut seq: Vec<&str> = Vec::new();
+    for x in 0..960u32 {
+        let c = classify(rgba3.get_pixel(x, mid));
+        if c != "other" && seq.last() != Some(&c) {
+            seq.push(c);
+        }
+    }
+    eprintln!("scanline y={mid}: {seq:?}");
+    let want = ["blue", "amber", "green", "amber", "blue"];
+    assert!(
+        seq.windows(want.len()).any(|w| w == want),
+        "collar brackets the bite: {seq:?}"
+    );
+}

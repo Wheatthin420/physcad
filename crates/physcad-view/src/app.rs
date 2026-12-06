@@ -92,15 +92,30 @@ fn paint_scene(
     scene: &[SceneItem],
     visible: &[bool],
 ) {
+    paint_scene_tinted(ui, rect, camera, scene, visible, &|_| None);
+}
+
+/// Same painter with a per-item color override hook (M12a: the
+/// assembly window paints the picked component highlighted without
+/// mutating the scene's base palette).
+pub(crate) fn paint_scene_tinted(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    camera: &OrbitCamera,
+    scene: &[SceneItem],
+    visible: &[bool],
+    tint: &dyn Fn(usize) -> Option<[f32; 3]>,
+) {
     let aspect = rect.width() / rect.height().max(1.0);
     let view = camera.view();
     let vp = camera.view_projection(aspect);
     let mut tris: Vec<(f32, [egui::Pos2; 3], Color32)> = Vec::new();
 
-    for (item, show) in scene.iter().zip(visible.iter()) {
+    for (idx, (item, show)) in scene.iter().zip(visible.iter()).enumerate() {
         if !*show {
             continue;
         }
+        let color = tint(idx).unwrap_or(item.color);
         let model = item.model_matrix();
         let mvp = vp * model;
         // Model matrices are rigid for now, so the Mat3 block maps normals.
@@ -142,7 +157,7 @@ fn paint_scene(
             if !ok {
                 continue;
             }
-            tris.push((view_z, pts, shade(item.color, world_normal)));
+            tris.push((view_z, pts, shade(color, world_normal)));
         }
     }
 
