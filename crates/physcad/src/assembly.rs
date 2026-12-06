@@ -74,6 +74,7 @@ fn component_body(graph: &crate::timeline::Timeline, cid: FeatureId) -> Result<F
     match &f.op {
         GeoNode::Component { body, .. } => Ok(*body),
         GeoNode::RotComponent { body, .. } => Ok(*body),
+        GeoNode::Placed { body, .. } => Ok(*body),
         other => Err(format!(
             "{cid} ({:?}) is not a component node (got {other:?} shape)",
             f.name

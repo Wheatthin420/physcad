@@ -284,7 +284,9 @@ fn solved_line3(
 }
 
 /// M10-C: resolve a `CAxis` feature into (origin, unit direction).
-fn resolve_axis(
+/// Resolve a `CAxis` feature into a normalized world-space line
+/// (point, unit direction). Shared with the M11b joint solver.
+pub(crate) fn resolve_axis(
     graph: &Timeline,
     sketches: &[Sketch],
     fid: FeatureId,
@@ -780,6 +782,51 @@ pub fn evaluate_dag_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Evalua
                     .iter()
                     .map(|r| FaceRecord {
                         surface: r.surface.rotate(o, d, deg.to_radians()).translate(t),
+                        ..r.clone()
+                    })
+                    .collect();
+                placed
+            }
+            GeoNode::Placed {
+                body,
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            } => {
+                // M11b: the solved-pose node — rotate about the world
+                // origin by the rotation vector (rx, ry, rz degrees),
+                // then translate. Same kernel-affine path as
+                // rotcomponent; the rotation is axis/angle form of the
+                // rotation vector (direction = axis, norm = angle).
+                let p = pos_of(*body)?;
+                if [x, y, z, rx, ry, rz].iter().any(|v| !v.is_finite()) {
+                    return Err(KernelError(format!(
+                        "{name}: placed() pose parameters must be finite"
+                    )));
+                }
+                let v = DVec3::new(rx.to_radians(), ry.to_radians(), rz.to_radians());
+                let theta = v.length();
+                let (k, theta) = if theta > 0.0 {
+                    (v / theta, theta)
+                } else {
+                    (DVec3::X, 0.0)
+                };
+                let base = get_solid(graph, &cache, p, "placed")?;
+                let q = glam::DQuat::from_axis_angle(k, theta);
+                let m4 = glam::DMat4::from_translation(DVec3::new(*x, *y, *z))
+                    * glam::DMat4::from_quat(q);
+                let c = m4.to_cols_array();
+                let placed = base.transform(&[
+                    c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10], c[12], c[13], c[14],
+                ]);
+                let t = DVec3::new(*x, *y, *z);
+                tables[i] = tables[p]
+                    .iter()
+                    .map(|r| naming::FaceRecord {
+                        surface: r.surface.rotate(DVec3::ZERO, k, theta).translate(t),
                         ..r.clone()
                     })
                     .collect();

@@ -107,6 +107,12 @@ pub trait Scalar:
 {
     fn sqrt_v(self) -> Self;
     fn atan2_v(y: Self, x: Self) -> Self;
+    fn sin_v(self) -> Self;
+    fn cos_v(self) -> Self;
+    /// Real (value) part — lets generic terms branch on the *value*
+    /// while the derivatives stay consistent (both branches are
+    /// restrictions of the same smooth function).
+    fn re(&self) -> f64;
 }
 
 impl Scalar for f64 {
@@ -115,6 +121,15 @@ impl Scalar for f64 {
     }
     fn atan2_v(y: Self, x: Self) -> Self {
         y.atan2(x)
+    }
+    fn sin_v(self) -> Self {
+        f64::sin(self)
+    }
+    fn cos_v(self) -> Self {
+        f64::cos(self)
+    }
+    fn re(&self) -> f64 {
+        *self
     }
 }
 
@@ -157,6 +172,21 @@ impl Scalar for Dual {
                 [0.0; MAX_LOCAL]
             },
         }
+    }
+    fn sin_v(self) -> Self {
+        Self {
+            v: self.v.sin(),
+            d: std::array::from_fn(|k| self.v.cos() * self.d[k]),
+        }
+    }
+    fn cos_v(self) -> Self {
+        Self {
+            v: self.v.cos(),
+            d: std::array::from_fn(|k| -self.v.sin() * self.d[k]),
+        }
+    }
+    fn re(&self) -> f64 {
+        self.v
     }
 }
 
@@ -378,40 +408,69 @@ fn eval_term<S: Scalar>(c: &Constraint, s: &[S]) -> Vec<S> {
     }
 }
 
-fn term_slots(sk: &Sketch, nc: &Constraint) -> Vec<usize> {
-    let slots = sk.term_params(nc);
+// ------------------------------------------------------------- LM core (M11b)
+
+/// A dense constraint system for the shared LM core: the iteration,
+/// Cholesky step and rank/redundancy diagnostics below run over ANY
+/// small dense least-squares problem, not just sketches (factoring
+/// demanded by M11b: the joint place-from-joint solver reuses this
+/// numerics core instead of forking a second LM). The sketch solver
+/// (this module) and `crate::joint` both implement this trait — only
+/// terms and labels differ.
+pub trait LmSystem {
+    /// Length of the LM variable vector.
+    fn n_params(&self) -> usize;
+    /// Number of constraint terms.
+    fn n_terms(&self) -> usize;
+    /// Global parameter slots one term reads (dual seeds, <= MAX_LOCAL).
+    fn term_slots(&self, term: usize) -> Vec<usize>;
+    /// Residual count of a term (its Jacobian row span).
+    fn term_equations(&self, term: usize) -> usize;
+    /// Term residuals, written once over `Scalar`: the f64 pass gives
+    /// values, the Dual pass gives exact analytic Jacobian rows.
+    fn eval_term<S: Scalar>(&self, term: usize, s: &[S]) -> Vec<S>;
+    /// Human labels for each global parameter (null-space reporting).
+    fn param_labels(&self) -> Vec<String>;
+    /// One label per term (redundancy reporting).
+    fn term_labels(&self) -> Vec<String>;
+}
+
+fn checked_slots<S: LmSystem + ?Sized>(sys: &S, term: usize) -> Vec<usize> {
+    let slots = sys.term_slots(term);
     assert!(
         slots.len() <= MAX_LOCAL,
-        "constraint touches {} params > MAX_LOCAL {MAX_LOCAL}",
+        "term touches {} params > MAX_LOCAL {MAX_LOCAL}",
         slots.len()
     );
     slots
 }
 
-/// Residual vector of the whole system at parameter point x.
-pub fn residuals(sk: &Sketch, x: &[f64]) -> Vec<f64> {
+/// Residual vector of the whole system at parameter point `x`.
+pub fn residuals_sys<S: LmSystem + ?Sized>(sys: &S, x: &[f64]) -> Vec<f64> {
     let mut out = Vec::new();
-    for nc in &sk.constraints {
-        let slots = term_slots(sk, &nc.kind);
+    for t in 0..sys.n_terms() {
+        let slots = checked_slots(sys, t);
         let s: Vec<f64> = slots.iter().map(|&i| x[i]).collect();
-        out.extend(eval_term(&nc.kind, &s));
+        out.extend(sys.eval_term(t, &s));
     }
     out
 }
 
-/// Dense Jacobian (m rows × n cols) + residuals, one dual pass per term.
-fn jacobian(sk: &Sketch, x: &[f64]) -> (Vec<Vec<f64>>, Vec<f64>) {
-    let n = sk.n_params();
+/// Dense Jacobian (m rows × n cols) + residuals, one dual pass per term
+/// (pub(crate): the M11b joint solver re-computes it for per-component
+/// block ranks after `solve_lm`).
+pub(crate) fn jacobian_sys<S: LmSystem + ?Sized>(sys: &S, x: &[f64]) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let n = sys.n_params();
     let mut jac = Vec::new();
     let mut res = Vec::new();
-    for nc in &sk.constraints {
-        let slots = term_slots(sk, &nc.kind);
+    for t in 0..sys.n_terms() {
+        let slots = checked_slots(sys, t);
         let s: Vec<Dual> = slots
             .iter()
             .enumerate()
             .map(|(k, &p)| Dual::var(x[p], k))
             .collect();
-        for r in eval_term(&nc.kind, &s) {
+        for r in sys.eval_term(t, &s) {
             let mut row = vec![0.0; n];
             for (k, &p) in slots.iter().enumerate() {
                 // a term may read the same param twice; merge partials
@@ -531,6 +590,37 @@ fn jacobi_eigen(a: &mut [Vec<f64>], n: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
     (vals, vecs)
 }
 
+/// Rank of the Jacobian restricted to a column subset (M11b: per-
+/// component DOF blocks of a block-diagonal joint system). Same
+/// eigenvalue tolerance convention as the full-system report.
+pub(crate) fn block_rank(jac: &[Vec<f64>], cols: &[usize]) -> usize {
+    let n = cols.len();
+    if n == 0 {
+        return 0;
+    }
+    let mut jtj = vec![vec![0.0; n]; n];
+    for row in jac {
+        for (i, &ci) in cols.iter().enumerate() {
+            let vi = row[ci];
+            if vi == 0.0 {
+                continue;
+            }
+            for (j, &cj) in cols.iter().enumerate() {
+                jtj[i][j] += vi * row[cj];
+            }
+        }
+    }
+    let (mut eigvals, _) = jacobi_eigen(&mut jtj, n);
+    for e in eigvals.iter_mut() {
+        if *e < 0.0 {
+            *e = 0.0;
+        }
+    }
+    let emax = eigvals.iter().fold(0.0f64, |a, e| a.max(*e));
+    let etol = 1e-10 * emax.max(1.0);
+    eigvals.iter().filter(|e| **e > etol).count()
+}
+
 /// Human labels for each global param: "a.x", "a.y", "c.r" …
 fn param_labels(sk: &Sketch) -> Vec<String> {
     let mut out = Vec::new();
@@ -574,15 +664,19 @@ fn redundant_rows(jac: &[Vec<f64>]) -> Vec<usize> {
 
 // -------------------------------------------------------------------- LM
 
-/// Solve the sketch. `x` is updated in place (DOF-layout order); the report
-/// describes residuals, rank, DOF and redundancy at the returned point.
-pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveReport {
+/// Solve any `LmSystem`. `x` is updated in place; the report describes
+/// residuals, rank, DOF and redundancy at the returned point. This is
+/// THE shared numerics core: sketch constraints (via `SketchSystem`)
+/// and M11b joint placement (via `crate::joint::AxisSystem`) both run
+/// through here — identical λ schedule, iteration cap and tolerance,
+/// so determinism holds for both consumers.
+pub fn solve_lm<S: LmSystem + ?Sized>(sys: &S, x: &mut [f64], opts: &SolveOptions) -> SolveReport {
     let n = x.len();
     let mut iterations = 0usize;
     let mut lambda = 1e-3f64;
     let mut message = String::new();
 
-    let mut r = residuals(sk, x);
+    let mut r = residuals_sys(sys, x);
     let norm = |r: &[f64]| -> f64 { r.iter().map(|v| v * v).sum::<f64>().sqrt() };
     let maxabs = |r: &[f64]| -> f64 { r.iter().fold(0.0f64, |a, v| a.max(v.abs())) };
 
@@ -592,7 +686,7 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
         if maxabs(&r) <= opts.tol {
             break;
         }
-        let (jac, _) = jacobian(sk, x);
+        let (jac, _) = jacobian_sys(sys, x);
         // normal equations
         let mut jtj = vec![vec![0.0; n]; n];
         let mut grad = vec![0.0; n];
@@ -617,7 +711,7 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
             let b: Vec<f64> = grad.iter().map(|g| -g).collect();
             if let Some(step) = cholesky_solve(&a, &b) {
                 let xt: Vec<f64> = x.iter().zip(&step).map(|(a, s)| a + s).collect();
-                let rt = residuals(sk, &xt);
+                let rt = residuals_sys(sys, &xt);
                 if norm(&rt) < norm(&r) {
                     r = rt;
                     x.copy_from_slice(&xt);
@@ -641,10 +735,27 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
     }
 
     // final diagnostics at the returned point
-    let (jac, _) = jacobian(sk, x);
+    let (jac, _) = jacobian_sys(sys, x);
+    dense_diagnostics(sys, &jac, &r, opts.tol, iterations, message)
+}
+
+/// Rank / DOF / redundancy diagnostics for a solved dense system at the
+/// returned point (shared by `solve_lm` and the M11b joint solver's
+/// per-component block ranks).
+fn dense_diagnostics<S: LmSystem + ?Sized>(
+    sys: &S,
+    jac: &[Vec<f64>],
+    r: &[f64],
+    tol: f64,
+    iterations: usize,
+    mut message: String,
+) -> SolveReport {
+    let n = sys.n_params();
     let m = jac.len();
+    let norm = |r: &[f64]| -> f64 { r.iter().map(|v| v * v).sum::<f64>().sqrt() };
+    let maxabs = |r: &[f64]| -> f64 { r.iter().fold(0.0f64, |a, v| a.max(v.abs())) };
     let mut jtj = vec![vec![0.0; n]; n];
-    for row in &jac {
+    for row in jac {
         for i in 0..n {
             let vi = row[i];
             if vi == 0.0 {
@@ -668,7 +779,7 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
     let emax = eigvals.iter().fold(0.0f64, |a, e| a.max(*e));
     let etol = 1e-10 * emax.max(1.0);
     let rank = eigvals.iter().filter(|e| **e > etol).count();
-    let labels = param_labels(sk);
+    let labels = sys.param_labels();
     let mut free_params = Vec::new();
     for (k, e) in eigvals.iter().enumerate() {
         if *e <= etol {
@@ -680,23 +791,23 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
         }
     }
     free_params.sort();
-    let red_idx = redundant_rows(&jac);
+    let red_idx = redundant_rows(jac);
     let redundant: Vec<String> = red_idx
         .iter()
         .map(|row_i| {
-            // map row -> constraint: rebuild cumulative row ends
+            // map row -> term: rebuild cumulative row ends
             let mut acc = 0usize;
-            for nc in &sk.constraints {
-                acc += Sketch::term_equations(&nc.kind);
+            for t in 0..sys.n_terms() {
+                acc += sys.term_equations(t);
                 if *row_i < acc {
-                    return nc.name.clone();
+                    return sys.term_labels()[t].clone();
                 }
             }
             unreachable!("row index out of range")
         })
         .collect();
 
-    let status = if maxabs(&r) <= opts.tol {
+    let status = if maxabs(r) <= tol {
         SolveStatus::Solved
     } else {
         SolveStatus::Unsolved
@@ -718,7 +829,7 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
             }
             SolveStatus::Unsolved => format!(
                 "did not converge: max|res| {:.3e} after {iterations} iters",
-                maxabs(&r)
+                maxabs(r)
             ),
         };
     }
@@ -726,8 +837,8 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
     SolveReport {
         status,
         iterations,
-        max_residual: maxabs(&r),
-        l2_residual: norm(&r),
+        max_residual: maxabs(r),
+        l2_residual: norm(r),
         n_params: n,
         n_equations: m,
         rank,
@@ -737,6 +848,43 @@ pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveRep
         redundant,
         message,
     }
+}
+
+/// Sketch view of the shared LM core (`Sketch` already lays out the
+/// global DOF vector via `params_vec`/`term_params`).
+struct SketchSystem<'a> {
+    sk: &'a Sketch,
+}
+
+impl LmSystem for SketchSystem<'_> {
+    fn n_params(&self) -> usize {
+        self.sk.n_params()
+    }
+    fn n_terms(&self) -> usize {
+        self.sk.constraints.len()
+    }
+    fn term_slots(&self, term: usize) -> Vec<usize> {
+        self.sk.term_params(&self.sk.constraints[term].kind)
+    }
+    fn term_equations(&self, term: usize) -> usize {
+        Sketch::term_equations(&self.sk.constraints[term].kind)
+    }
+    fn eval_term<S: Scalar>(&self, term: usize, s: &[S]) -> Vec<S> {
+        eval_term(&self.sk.constraints[term].kind, s)
+    }
+    fn param_labels(&self) -> Vec<String> {
+        param_labels(self.sk)
+    }
+    fn term_labels(&self) -> Vec<String> {
+        self.sk.constraints.iter().map(|c| c.name.clone()).collect()
+    }
+}
+
+/// Solve the sketch system. `x` is updated in place (DOF-layout order);
+/// the report describes residuals, rank, DOF and redundancy at the
+/// returned point.
+pub fn solve_system(sk: &Sketch, x: &mut [f64], opts: &SolveOptions) -> SolveReport {
+    solve_lm(&SketchSystem { sk }, x, opts)
 }
 
 /// Convenience: solve from the sketch's current coords into a solved copy.

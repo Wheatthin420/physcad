@@ -30,7 +30,14 @@ fn usage() -> ! {
          \n\
          physcad interference MODEL.pcm\n\
          \x20 M11: pairwise component interference via kernel AND; designed\n\
-         \x20 overlaps report their exact overlap volume, face contact 0.0"
+         \x20 overlaps report their exact overlap volume, face contact 0.0\n\
+         \n\
+         physcad solve MODEL.pcm [--out SOLVED.pcm]\n\
+         \x20 M11b: place-from-joint solve (fixed = exact transform copy;\n\
+         \x20 coincident_axis = 6-DOF LM on the shared sketch-solver core),\n\
+         \x20 then interference re-checked on the SOLVED placement; under-\n\
+         \x20 constrained DOFs are reported (WARN + canonical fill), never\n\
+         \x20 hidden; --out writes the solved model as canonical .pcm"
     );
     std::process::exit(2);
 }
@@ -268,6 +275,45 @@ fn edit_main(args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// M11b: the solve verb — place-from-joint solve, then the interference
+/// report re-run on the SOLVED placement (scope C composition). Exit is
+/// nonzero when any joint is UNSOLVED (the report still prints first —
+/// honest failure, never a silent partial write).
+fn solve_main(args: Vec<String>) -> Result<(), String> {
+    let mut it = args.into_iter();
+    let Some(file) = it.next() else { usage() };
+    let mut out: Option<PathBuf> = None;
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" => {
+                let Some(p) = it.next() else {
+                    return Err("--out requires a path".into());
+                };
+                out = Some(PathBuf::from(p));
+            }
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    let m = model::parse_model(&src, &file).map_err(|e| e.to_string())?;
+    let (text, js) = physcad::joint::solve_text(&m, &file)?;
+    print!("{text}");
+    if let Some(path) = out {
+        let mut sm = m.clone();
+        physcad::joint::solve_joints(&mut sm)?;
+        let pcm = model::canonical_pcm(&sm)?;
+        std::fs::write(&path, pcm).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        println!("solved pcm:   {}", path.display());
+    }
+    if !js.all_solved {
+        return Err(format!(
+            "{} joint(s) UNSOLVED — placements not written back for those movers",
+            js.unsolved_count()
+        ));
+    }
+    Ok(())
+}
+
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut it = args.into_iter();
     let Some(verb) = it.next() else { usage() };
@@ -276,6 +322,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
     if verb == "sketch" {
         return sketch_main(it.collect());
+    }
+    if verb == "solve" {
+        return solve_main(it.collect());
     }
     // M11: the assembly report verbs — one file argument, deterministic text.
     if verb == "bom" || verb == "interference" {
@@ -435,13 +484,35 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 continue;
             }
-            csg::GeoNode::Joint { kind, a, b } => {
+            csg::GeoNode::Placed {
+                body,
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} placed({}, {x}, {y}, {z}, {rx}, {ry}, {rz})",
+                    nn(*body)
+                );
+                continue;
+            }
+            csg::GeoNode::Joint { kind, a, b, comp } => {
                 let kind = match kind {
                     physcad::timeline::JointKind::Fixed => "fixed",
                     physcad::timeline::JointKind::CoincidentAxis => "coincident_axis",
                 };
+                let comp = comp.map(|c| format!(", {c}")).unwrap_or_default();
                 println!(
-                    "  #{i:<2} {id} {name:<12} joint({kind}, {a}, {b}) [data seam, no solver yet]"
+                    "  #{i:<2} {id} {name:<12} joint({kind}, {a}, {b}{comp}) [solver: physcad solve]"
                 );
                 continue;
             }

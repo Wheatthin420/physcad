@@ -1,0 +1,17 @@
+# M11b place-from-joint demo. The post is written LOOSE (a ~32 deg
+# tilt, off to the side): one 3-operand coincident_axis joint solves
+# its placement. The ground axis ax_g is a world line; ax_p rides in
+# the post's body-local space and is transformed by the solved pose.
+# A lone axis joint is rank-4 of 6: slide along the axis keeps the
+# WRITTEN axial offset (design distance survives) and twist about the
+# axis takes the canonical minimum-twist pose -> dof=2 is reported
+# with a WARN line (never a silent arbitrary pick). The plate carries
+# no joint: it is grounded at its written placement.
+plate_body@1 = box(60, 12, 40)
+post_body@2  = box(12, 24, 12)
+pa@3    = component(plate_body, 0, 0, 0)
+loose@4 = placed(post_body, 36, 12, 0, 25, 0, -20)
+ax_g@5  = caxis(38, -20, 0, 38, 40, 0)
+ax_p@6  = caxis(0, -12, 0, 0, 12, 0)
+asm@7   = assembly(pa, loose)
+jax@8   = coincident_axis(ax_g, ax_p, loose)

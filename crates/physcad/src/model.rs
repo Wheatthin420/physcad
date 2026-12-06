@@ -66,13 +66,25 @@
 //!   NAME = rotcomponent(BODY, AXIS, DEG, X, Y, Z)
 //!                                             # rotate about a named
 //!                                             # caxis, then translate
+//!   NAME = placed(BODY, X, Y, Z, RX, RY, RZ)   # M11b: full rigid pose —
+//!                                             # rotate about the world
+//!                                             # origin by rotation
+//!                                             # vector (rx,ry,rz deg),
+//!                                             # then translate (the
+//!                                             # data form a joint
+//!                                             # solve writes back)
 //!   NAME = assembly(C1, C2, ...)              # ordered components; the
 //!                                             # assembly solid is their
 //!                                             # exact union (overlaps
 //!                                             # union, never sum)
-//!   NAME = fixed(A, B)                        # M11 seam: joint pinned
-//!                                             # as DATA (no solver yet)
+//!   NAME = fixed(A, B)                        # M11 joint; M11b: the
+//!                                             # solver copies A's
+//!                                             # placement transform to B
 //!   NAME = coincident_axis(AXIS_A, AXIS_B)    # both must name a caxis
+//!   NAME = coincident_axis(AXIS_A, AXIS_B, C) # M11b: C (a component)
+//!                                             # is the solved mover;
+//!                                             # AXIS_B rides in C's
+//!                                             # body-local space
 //! ```
 //!
 //! The root of the solid is the LAST solid node defined (M10-A: trailing
@@ -944,6 +956,16 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 ArgKind::Num,
                 ArgKind::Num,
             ],
+            // M11b: full rigid placement (6-DOF solved-pose form).
+            "placed" => vec![
+                ArgKind::Node,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+                ArgKind::Num,
+            ],
             "assembly" => {
                 if args.is_empty() {
                     return Err(err(
@@ -954,7 +976,29 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 }
                 vec![ArgKind::Node; args.len()]
             }
-            "fixed" | "coincident_axis" => vec![ArgKind::Node; 2],
+            "fixed" => {
+                if args.len() != 2 {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!("fixed() takes 2 nodes, got {}", args.len()),
+                    ));
+                }
+                vec![ArgKind::Node; 2]
+            }
+            "coincident_axis" => {
+                if !(2..=3).contains(&args.len()) {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "coincident_axis() takes (AXIS_A, AXIS_B) or (AXIS_A, AXIS_B, COMPONENT), got {}",
+                            args.len()
+                        ),
+                    ));
+                }
+                vec![ArgKind::Node; args.len()]
+            }
             "extrude" => match args.len() {
                 2 => vec![ArgKind::Sketch, ArgKind::Num],
                 3 => vec![ArgKind::Sketch, ArgKind::Num, ArgKind::Num],
@@ -1398,6 +1442,30 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                     z: vals[5],
                 }
             }
+            "placed" => {
+                if !graph
+                    .feature(ops[0])
+                    .is_some_and(|f| f.op.is_solid_operand())
+                {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "placed(): body {:?} must be an existing solid feature",
+                            names[0]
+                        ),
+                    ));
+                }
+                GeoNode::Placed {
+                    body: ops[0],
+                    x: vals[1],
+                    y: vals[2],
+                    z: vals[3],
+                    rx: vals[4],
+                    ry: vals[5],
+                    rz: vals[6],
+                }
+            }
             "assembly" => {
                 for (k, pid) in ops.iter().enumerate() {
                     if !graph.feature(*pid).is_some_and(|f| f.op.is_component()) {
@@ -1435,10 +1503,11 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                     kind: crate::timeline::JointKind::Fixed,
                     a: ops[0],
                     b: ops[1],
+                    comp: None,
                 }
             }
             "coincident_axis" => {
-                for (k, pid) in ops.iter().enumerate() {
+                for (k, pid) in ops.iter().enumerate().take(2) {
                     if !matches!(
                         graph.feature(*pid).map(|f| &f.op),
                         Some(GeoNode::CAxis { .. })
@@ -1454,10 +1523,27 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                         ));
                     }
                 }
+                let comp = if ops.len() == 3 {
+                    // M11b: the mover operand must be a placement node
+                    if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
+                        return Err(err(
+                            lineno,
+                            1,
+                            format!(
+                                "coincident_axis(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
+                                names[2]
+                            ),
+                        ));
+                    }
+                    Some(ops[2])
+                } else {
+                    None
+                };
                 GeoNode::Joint {
                     kind: crate::timeline::JointKind::CoincidentAxis,
                     a: ops[0],
                     b: ops[1],
+                    comp,
                 }
             }
             _ => unreachable!("signature matched above"),
@@ -1593,15 +1679,33 @@ pub fn canonical_pcm(m: &Model) -> Result<String, String> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            GeoNode::Joint { kind, a, b } => format!(
-                "{}({}, {})",
-                match kind {
-                    crate::timeline::JointKind::Fixed => "fixed",
-                    crate::timeline::JointKind::CoincidentAxis => "coincident_axis",
-                },
-                n_of(*a),
-                n_of(*b)
+            GeoNode::Placed {
+                body,
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            } => format!(
+                "placed({}, {}, {}, {}, {}, {}, {})",
+                n_of(*body),
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz
             ),
+            GeoNode::Joint { kind, a, b, comp } => match kind {
+                crate::timeline::JointKind::Fixed => {
+                    format!("fixed({}, {})", n_of(*a), n_of(*b))
+                }
+                crate::timeline::JointKind::CoincidentAxis => match comp {
+                    Some(c) => format!("coincident_axis({}, {}, {})", n_of(*a), n_of(*b), n_of(*c)),
+                    None => format!("coincident_axis({}, {})", n_of(*a), n_of(*b)),
+                },
+            },
             GeoNode::Union { a, b } => format!("union({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Cut { a, b } => format!("cut({}, {})", n_of(*a), n_of(*b)),
             GeoNode::Intersect { a, b } => format!("intersect({}, {})", n_of(*a), n_of(*b)),

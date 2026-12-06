@@ -186,6 +186,24 @@ pub enum GeoNode {
         y: f64,
         z: f64,
     },
+    /// M11b: full rigid placement — rotate the body about the world
+    /// origin by the rotation vector (`rx`, `ry`, `rz`, degrees:
+    /// direction = axis, norm = angle), then translate by (x, y, z).
+    /// Same contract order as `RotComponent` (rotation first). This is
+    /// the data shape a place-from-joint solve writes back: the joint
+    /// solver's LM variable vector is exactly (x, y, z, rx, ry, rz),
+    /// and no `caxis` can express a general orientation, so the solved
+    /// pose needs its own additive node kind (grammar stays
+    /// additive: pre-M11b files never contain it).
+    Placed {
+        body: FeatureId,
+        x: f64,
+        y: f64,
+        z: f64,
+        rx: f64,
+        ry: f64,
+        rz: f64,
+    },
     /// M11: the assembly node — an ordered list of component features.
     /// Evaluates to the exact kernel union of its placed components
     /// (overlaps union exactly, never summed — the M10 lattice law at
@@ -194,23 +212,34 @@ pub enum GeoNode {
     Assembly {
         parts: Vec<FeatureId>,
     },
-    /// M11 seam: a joint pinned as DATA only. No solver math runs on it
-    /// yet (that stays M11b): the joint records which two features
-    /// answer to which constraint class, so placement intent survives
-    /// files, renames, and suppression guards — and the CLI readout can
-    /// show it. Reference-only like construction geometry: never the
-    /// root, never a boolean operand, never evaluated as a solid.
+    /// M11 seam: a joint pinned as DATA. M11b adds the place-from-joint
+    /// solver (`joint::solve_joints`): `Fixed` copies the reference
+    /// component's placement transform exactly (zero-solver path) and
+    /// `CoincidentAxis` drives the LM core (shared with the sketch
+    /// solver) on the placed component's 6-DOF pose. The joint records
+    /// which features answer to which constraint class, so placement
+    /// intent survives files, renames, and suppression guards.
+    /// Reference-only like construction geometry: never the root, never
+    /// a boolean operand, never evaluated as a solid.
     Joint {
         kind: JointKind,
         a: FeatureId,
         b: FeatureId,
+        /// M11b: for `CoincidentAxis`, the component whose placement is
+        /// the solve variable; operand `b` is then interpreted in that
+        /// component's body-local space. `None` (all pre-M11b files)
+        /// keeps the joint as pure data — the solver reports that
+        /// honestly instead of guessing a mover.
+        comp: Option<FeatureId>,
     },
 }
 
-/// M11: the two joint classes pinned as data (no solver yet). `Fixed`
-/// pins `b` at its placed position relative to `a` (everything locked);
-/// `CoincidentAxis` records that two named construction axes must be
-/// made coincident (their solver step is M11b).
+/// M11: the two joint classes the M11b solver understands. `Fixed`
+/// pins the second operand at an exact copy of the first operand's
+/// placement transform (everything locked); `CoincidentAxis` makes two
+/// named construction axes coincident — direction alignment plus
+/// point-on-line distance (their axis-line DOF bookkeeping lives in
+/// `joint.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JointKind {
     Fixed,
@@ -248,11 +277,12 @@ impl GeoNode {
         matches!(self, GeoNode::Joint { .. })
     }
 
-    /// True for M11 placement nodes: `component` / `rotcomponent`.
+    /// True for M11 placement nodes: `component` / `rotcomponent` /
+    /// `placed` (M11b solved pose).
     pub fn is_component(&self) -> bool {
         matches!(
             self,
-            GeoNode::Component { .. } | GeoNode::RotComponent { .. }
+            GeoNode::Component { .. } | GeoNode::RotComponent { .. } | GeoNode::Placed { .. }
         )
     }
 
@@ -648,7 +678,7 @@ impl Timeline {
                     node.0
                 ));
             }
-            Component { body, .. } | RotComponent { body, .. } => {
+            Component { body, .. } | RotComponent { body, .. } | Placed { body, .. } => {
                 return Err(format!(
                     "F{fid} is a placed component; its faces belong to the body feature (pull F{}:<tag> instead)",
                     body.0
@@ -721,8 +751,15 @@ impl Timeline {
             }
             GeoNode::Component { body, .. } => vec![*body],
             GeoNode::RotComponent { body, axis, .. } => vec![*body, *axis],
+            GeoNode::Placed { body, .. } => vec![*body],
             GeoNode::Assembly { parts } => parts.clone(),
-            GeoNode::Joint { a, b, .. } => vec![*a, *b],
+            GeoNode::Joint { a, b, comp, .. } => {
+                let mut v = vec![*a, *b];
+                if let Some(c) = comp {
+                    v.push(*c);
+                }
+                v
+            }
             _ => vec![],
         }
     }
@@ -1003,6 +1040,7 @@ mod tests {
                     kind: JointKind::Fixed,
                     a: asm,
                     b: comp,
+                    comp: None,
                 },
             )
             .unwrap();

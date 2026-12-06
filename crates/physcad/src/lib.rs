@@ -8,6 +8,7 @@ pub mod cam;
 pub mod camera;
 pub mod csg;
 pub mod expr;
+pub mod joint;
 pub mod model;
 pub mod naming;
 pub mod primitives;
