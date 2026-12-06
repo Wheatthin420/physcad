@@ -675,3 +675,132 @@ root@11 = assembly(pl, blk)
         "created plane joint face words: {words:?}"
     );
 }
+
+// ---- 9. stage 6 (M12d): BOM visible + clash collar WITH pair name --
+// The BOM sub-table rides the bom verb's own rows (rendered, never
+// computed — the row equivalence is state-gated here, exactly like the
+// list-window precedent: no egui pixels headless). The collar gets
+// the M12d treatment: the amber AND-collar's scene name and the
+// CLASHES rows carry the engine's face-pair attribution. Model is
+// built for the face: a block BITES the plate top by exactly 2 mm
+// (AND = 10x2x10 = 200 mm^3 exact, bracketed by plate +y at y=+5 and
+// block -y at y=+3) and a linked copy RESTS flush on the same plane
+// (AND 0.0, touch pair, zero law), while the two copies share coplanar
+// z walls but stay disjoint in-plane — and name nothing (honest).
+// The no-joint Solve only flips the palette (blue/green/cyan) so the
+// amber collar never confuses the amber idle component.
+
+#[test]
+fn assembly_window_captures_stage6_bom_and_pair_named_collar() {
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+    const SRC: &str = "\
+plate_body@1 = box(40, 10, 30)
+blk_body@2   = box(10, 10, 10)
+pl@3   = component(plate_body, 0, 0, 0)
+bite@4 = component(blk_body, 0, 8, 0)
+rest@5 = component(blk_body, 15, 10, 0)
+asm@6  = assembly(pl, bite, rest)
+";
+    let model = physcad::model::parse_model(SRC, "m12d-stage6.pcm").expect("parses");
+    let mut app = AssemblyApp::new(model, "m12d-stage6.pcm".into()).expect("builds");
+    app.solve(); // no joints: palette flip only, geometry untouched
+    app.toggle_bom();
+    app.toggle_interference();
+    assert!(app.bom_on && app.clash_on);
+
+    // ---- BOM face words: window rows == bom verb rows, byte-for-face
+    let verb = physcad::assembly::bom_text(&app.model, "m12d-stage6.pcm").expect("bom verb");
+    let verb_rows: Vec<&str> = verb
+        .lines()
+        .filter(|l| l.starts_with("  ") && l.contains("qty="))
+        .collect();
+    assert_eq!(app.bom_lines(), verb_rows, "window BOM == bom verb rows");
+    assert_eq!(verb_rows.len(), 2, "two body definitions");
+    assert!(
+        verb_rows
+            .iter()
+            .any(|l| l.contains("qty=2") && l.contains("blk_body")),
+        "linked copies counted by qty: {verb_rows:?}"
+    );
+
+    // ---- collar rows carry the pair names
+    assert_eq!(
+        app.clash_rows.len(),
+        2,
+        "bite pair + touch pair, gap silent"
+    );
+    let bite = app
+        .clash_rows
+        .iter()
+        .find(|r| r.head == "A3 pl x A4 bite")
+        .expect("bite row");
+    assert_eq!(bite.volume_word, "200.000000 mm^3");
+    assert_eq!(
+        bite.pair_lines,
+        vec!["    pair   F1:face:+y x F2:face:-y  (region bracketed     2.000000 mm apart)"]
+    );
+    let rest = app
+        .clash_rows
+        .iter()
+        .find(|r| r.head == "A3 pl x A5 rest")
+        .expect("contact row");
+    assert_eq!(rest.volume_word, "0.000000 mm^3", "zero law rides the row");
+    assert_eq!(
+        rest.pair_lines,
+        vec![
+            "    touch  F1:face:+y x F2:face:-y  (exact face contact \u{2014} AND 0.0, pinned zero law)"
+        ]
+    );
+    let marker = app
+        .scene
+        .iter()
+        .find(|it| it.name.starts_with("interference A3 x A4"))
+        .expect("amber collar");
+    assert!(
+        marker.name.contains("F1:face:+y x F2:face:-y"),
+        "collar name carries the pair: {:?}",
+        marker.name
+    );
+
+    // ---- pixels: collar brackets the bite (M11 scanline law holds
+    // through the M12d scene rebuild)
+    let out6 = format!("{tmp}/physcad-m12d-bom-clash.png");
+    let s6 = render_stage(&app.scene, &out6, 960, 540);
+    big(&s6, "blue", 5000); // plate
+    big(&s6, "green", 400); // biting block
+    big(&s6, "cyan", 400); // resting linked copy
+    assert!(
+        s6.counts.get("amber").copied().unwrap_or(0) > 300,
+        "amber AND-collar: {:?}",
+        s6.counts
+    );
+    let mid = ((s6.bb["amber"].1 + s6.bb["amber"].3) / 2) as u32;
+    let rgba6 = image::open(&out6).unwrap().to_rgba8();
+    let mut seq: Vec<&str> = Vec::new();
+    for x in 0..960u32 {
+        let c = classify(rgba6.get_pixel(x, mid));
+        if c != "other" && seq.last() != Some(&c) {
+            seq.push(c);
+        }
+    }
+    eprintln!("stage6 scanline y={mid}: {seq:?}");
+    let want = ["blue", "amber", "green", "amber", "blue"];
+    assert!(
+        seq.windows(want.len()).any(|w| w == want),
+        "pair-named collar brackets the 2 mm bite: {seq:?}"
+    );
+
+    // ---- byte-stability x2 across render processes (promotion anchor)
+    let out6b = format!("{tmp}/physcad-m12d-bom-clash-b.png");
+    let _ = render_stage(&app.scene, &out6b, 960, 540);
+    let (b1, b2) = (
+        std::fs::read(&out6).expect("png1"),
+        std::fs::read(&out6b).expect("png2"),
+    );
+    assert_eq!(
+        sha256_hex(&b1),
+        sha256_hex(&b2),
+        "stage-6 png byte-stable across two render stages"
+    );
+    eprintln!("stage6 png sha256 {}", sha256_hex(&b1));
+}
