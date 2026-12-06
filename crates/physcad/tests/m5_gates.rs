@@ -368,14 +368,15 @@ fn gate_honest_errors() {
     let err = build_err(&src, "straddle.pcm");
     assert!(err.contains("straddles"), "{err}");
 
-    // axis operand must be a line entity
+    // axis operand must be a line entity (M9: cline centerlines also
+    // accepted; a point is still rejected with the widened message)
     let err = parse_model(
         "s = newsketch()\np = point(s, 5, 0)\nr = revolve(s, p)\n",
         "axisbad.pcm",
     )
     .expect_err("parse must reject")
     .msg;
-    assert!(err.contains("must be a line entity"), "{err}");
+    assert!(err.contains("must be a line or cline entity"), "{err}");
 
     // undefined sketch operand
     let err = parse_model("x = extrude(nope, 1)", "nosk.pcm")

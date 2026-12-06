@@ -22,6 +22,13 @@
 //!   NAME = horizontal(L) | vertical(L) | radius(C, R) | fix(P, X, Y)
 //!   NAME = tangent(L, C) | tangent(L, ARC) | tangent(C1, C2)
 //!
+//!   # --- M9: more entity kinds (see docs/MODEL_FILE.md for semantics) ---
+//!   NAME = ellipse(SKETCH, CENTER, MAJOR_PT, SEMI_MINOR)
+//!   NAME = spline(SKETCH, P1, P2, ...)   # Catmull-Rom through >= 2 points
+//!   NAME = polygon(SKETCH, P1, P2, ...)  # closed chain, >= 3 points
+//!   NAME = rect(SKETCH, P1, P2)          # axis-aligned rect from 2 corners
+//!   NAME = cline(SKETCH, P1, P2)         # construction line / centerline
+//!
 //!   # --- M5: sketch regions -> solids (compose with CSG like any node) ---
 //!   NAME = extrude(SKETCH, H)                 # solid z in [0, H]
 //!   NAME = extrude(SKETCH, H, OFF)            # solid z in [OFF, OFF+H]
@@ -160,6 +167,11 @@ fn is_sketch_call(call: &str) -> bool {
             | "line"
             | "circle"
             | "arc"
+            | "ellipse"
+            | "spline"
+            | "polygon"
+            | "rect"
+            | "cline"
             | "coincident"
             | "distance"
             | "angle"
@@ -309,6 +321,108 @@ fn apply_sketch_call(
                         end: ie,
                     },
                 )
+                .map_err(|e| err(1, e.to_string()))?;
+            ent_names.insert(name.to_string(), (ski, idx));
+        }
+        // --- M9 entity kinds -------------------------------------------
+        "ellipse" => {
+            argc(4)?;
+            let ski = find_sk(&args[0])?;
+            let (sc, ic) = find_ent(&args[1])?;
+            let (sm, im) = find_ent(&args[2])?;
+            same_sketch(sketches, call, ski, sc, sm, file, lineno)?;
+            let b = num(&args[3])?;
+            let idx = sketches[ski]
+                .add_entity(
+                    name,
+                    Entity::Ellipse {
+                        center: ic,
+                        major: im,
+                        semi_minor: b,
+                    },
+                )
+                .map_err(|e| err(1, e.to_string()))?;
+            ent_names.insert(name.to_string(), (ski, idx));
+        }
+        "spline" => {
+            if args.len() < 3 {
+                return Err(err(
+                    1,
+                    format!("spline() takes a sketch + >= 2 points, got {}", args.len()),
+                ));
+            }
+            let ski = find_sk(&args[0])?;
+            let mut pts = Vec::with_capacity(args.len() - 1);
+            for a in &args[1..] {
+                let (s, i) = find_ent(a)?;
+                same_sketch(sketches, call, ski, s, s, file, lineno)?;
+                pts.push(i);
+            }
+            let idx = sketches[ski]
+                .add_entity(name, Entity::Spline { pts })
+                .map_err(|e| err(1, e.to_string()))?;
+            ent_names.insert(name.to_string(), (ski, idx));
+        }
+        "polygon" => {
+            if args.len() < 4 {
+                return Err(err(
+                    1,
+                    format!("polygon() takes a sketch + >= 3 points, got {}", args.len()),
+                ));
+            }
+            let ski = find_sk(&args[0])?;
+            let mut pts = Vec::with_capacity(args.len() - 1);
+            for a in &args[1..] {
+                let (s, i) = find_ent(a)?;
+                same_sketch(sketches, call, ski, s, s, file, lineno)?;
+                pts.push(i);
+            }
+            let idx = sketches[ski]
+                .add_entity(name, Entity::Polygon { pts })
+                .map_err(|e| err(1, e.to_string()))?;
+            ent_names.insert(name.to_string(), (ski, idx));
+        }
+        "rect" => {
+            // axis-aligned rectangle from two opposite corners; the other
+            // two corners get auto names carrying '$', which plain .pcm
+            // identifiers cannot contain, so user name collisions are
+            // impossible by construction.
+            argc(3)?;
+            let ski = find_sk(&args[0])?;
+            let (sa, ia) = find_ent(&args[1])?;
+            let (sb, ib) = find_ent(&args[2])?;
+            same_sketch(sketches, call, ski, sa, sb, file, lineno)?;
+            let [ax, ay] = sketches[ski].point(ia);
+            let [bx, by] = sketches[ski].point(ib);
+            let mut pts = vec![ia];
+            for (k, (x, y)) in [(bx, ay), (bx, by), (ax, by)].into_iter().enumerate() {
+                if k == 1 {
+                    pts.push(ib); // the second declared corner
+                    continue;
+                }
+                let cn = format!("{name}$c{k}");
+                if ent_names.contains_key(&cn) {
+                    return Err(err(1, format!("internal rect corner {cn:?} defined twice")));
+                }
+                let ci = sketches[ski]
+                    .add_entity(&cn, Entity::Point { x, y })
+                    .map_err(|e| err(1, e.to_string()))?;
+                ent_names.insert(cn, (ski, ci));
+                pts.push(ci);
+            }
+            let idx = sketches[ski]
+                .add_entity(name, Entity::Polygon { pts })
+                .map_err(|e| err(1, e.to_string()))?;
+            ent_names.insert(name.to_string(), (ski, idx));
+        }
+        "cline" => {
+            argc(3)?;
+            let ski = find_sk(&args[0])?;
+            let (sa, ia) = find_ent(&args[1])?;
+            let (sb, ib) = find_ent(&args[2])?;
+            same_sketch(sketches, call, ski, sa, sb, file, lineno)?;
+            let idx = sketches[ski]
+                .add_entity(name, Entity::Construction { a: ia, b: ib })
                 .map_err(|e| err(1, e.to_string()))?;
             ent_names.insert(name.to_string(), (ski, idx));
         }
@@ -713,12 +827,14 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                         )
                     })?;
                     let kind_name = crate::sketch::entity_kind(&sketches[ski].entities[ei].1);
-                    if kind_name != "line" {
+                    // revolve axes may be real lines or M9 construction
+                    // centerlines (docs: centerlines give a Revolve axis).
+                    if kind_name != "line" && kind_name != "construction" {
                         return Err(err(
                             lineno,
                             1,
                             format!(
-                                "{}() axis {n:?} is {kind_name}, must be a line entity",
+                                "{}() axis {n:?} is {kind_name}, must be a line or cline entity",
                                 call
                             ),
                         ));

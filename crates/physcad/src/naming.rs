@@ -333,6 +333,31 @@ pub fn records_extrude(id: FeatureId, solved: &Sketch, z0: f64, z1: f64) -> Vec<
                     },
                 ));
             }
+            // M9 polygon: each edge is an analytic plane wall.
+            Entity::Polygon { ref pts } => {
+                for k in 0..pts.len() {
+                    let (pa, pb) = match (xy(solved, pts[k]), xy(solved, pts[(k + 1) % pts.len()]))
+                    {
+                        (Some(p), Some(q)) => (p, q),
+                        _ => continue,
+                    };
+                    let dir = pb - pa;
+                    if dir.length() < 1e-12 {
+                        continue;
+                    }
+                    let n = dir.cross(DVec3::Z);
+                    out.push(FaceRecord::new(
+                        id,
+                        &format!("wall:{name}#{k}"),
+                        Surface::plane(n, pa),
+                    ));
+                }
+            }
+            // M9 limit: ellipse/spline walls have no analytic Surface
+            // family yet (conic/B-spline records), and construction
+            // geometry is never a face — those walls fall into the
+            // unmatched triangle group (docs/NAMING.md FM-1).
+            Entity::Ellipse { .. } | Entity::Spline { .. } | Entity::Construction { .. } => {}
         }
     }
     out
@@ -382,14 +407,29 @@ pub fn records_revolve(
         if name == axis_entity {
             continue; // construction entity, never a face
         }
-        let (u0, v0, u1, v1) = match *e {
+        let edges: Vec<(String, f64, f64, f64, f64)> = match *e {
             Entity::Line { a, b } => {
                 let (pa, pb) = match (xy(solved, a), xy(solved, b)) {
                     (Some(p), Some(q)) => (p, q),
                     _ => continue,
                 };
                 let (t0, t1) = (to_uv(pa), to_uv(pb));
-                (t0[0], t0[1], t1[0], t1[1])
+                vec![(format!("wall:{name}"), t0[0], t0[1], t1[0], t1[1])]
+            }
+            // M9 polygon: every edge is a profile line segment, so every
+            // edge gets its own wall record.
+            Entity::Polygon { ref pts } => {
+                let mut es = Vec::new();
+                for k in 0..pts.len() {
+                    let (pa, pb) = match (xy(solved, pts[k]), xy(solved, pts[(k + 1) % pts.len()]))
+                    {
+                        (Some(p), Some(q)) => (p, q),
+                        _ => continue,
+                    };
+                    let (t0, t1) = (to_uv(pa), to_uv(pb));
+                    es.push((format!("wall:{name}#{k}"), t0[0], t0[1], t1[0], t1[1]));
+                }
+                es
             }
             Entity::Circle { center, radius } => {
                 let c = match xy(solved, center) {
@@ -444,42 +484,48 @@ pub fn records_revolve(
                 continue;
             }
             Entity::Point { .. } => continue,
+            // M9 limit: ellipse/spline walls have no analytic Surface
+            // family yet; construction geometry is never a face.
+            Entity::Ellipse { .. } | Entity::Spline { .. } | Entity::Construction { .. } => {
+                continue;
+            }
         };
-        // Line profile edge -> cylinder / plane / cone about the axis.
-        let (u0, u1) = (u0.abs(), u1.abs());
-        let len = ((u1 - u0).powi(2) + (v1 - v0).powi(2)).sqrt();
-        if len < 1e-12 {
-            continue;
-        }
-        let tol = 1e-9 * len.max(1.0);
-        let tag = format!("wall:{name}");
-        if (u1 - u0).abs() <= tol {
-            out.push(FaceRecord::new(
-                id,
-                &tag,
-                Surface::Cylinder {
-                    p0: (o3 + d3 * v0).to_array(),
-                    d: d3.to_array(),
-                    r: u0,
-                },
-            ));
-        } else if (v1 - v0).abs() <= tol {
-            // perpendicular edge sweeps a disc perpendicular to the axis
-            out.push(FaceRecord::new(id, &tag, canon_plane(d3, d3.dot(o3) + v0)));
-        } else {
-            // slanted edge: apex is where the edge line crosses u = 0
-            let v_a = v0 - u0 * (v1 - v0) / (u1 - u0);
-            let e = [u1 - u0, v1 - v0];
-            let cos_a = e[1].abs() / len;
-            out.push(FaceRecord::new(
-                id,
-                &tag,
-                Surface::Cone {
-                    apex: (o3 + d3 * v_a).to_array(),
-                    d: d3.to_array(),
-                    cos_a,
-                },
-            ));
+        for (tag, u0, v0, u1, v1) in edges {
+            // Line profile edge -> cylinder / plane / cone about the axis.
+            let (u0, u1) = (u0.abs(), u1.abs());
+            let len = ((u1 - u0).powi(2) + (v1 - v0).powi(2)).sqrt();
+            if len < 1e-12 {
+                continue;
+            }
+            let tol = 1e-9 * len.max(1.0);
+            if (u1 - u0).abs() <= tol {
+                out.push(FaceRecord::new(
+                    id,
+                    &tag,
+                    Surface::Cylinder {
+                        p0: (o3 + d3 * v0).to_array(),
+                        d: d3.to_array(),
+                        r: u0,
+                    },
+                ));
+            } else if (v1 - v0).abs() <= tol {
+                // perpendicular edge sweeps a disc perpendicular to the axis
+                out.push(FaceRecord::new(id, &tag, canon_plane(d3, d3.dot(o3) + v0)));
+            } else {
+                // slanted edge: apex is where the edge line crosses u = 0
+                let v_a = v0 - u0 * (v1 - v0) / (u1 - u0);
+                let e = [u1 - u0, v1 - v0];
+                let cos_a = e[1].abs() / len;
+                out.push(FaceRecord::new(
+                    id,
+                    &tag,
+                    Surface::Cone {
+                        apex: (o3 + d3 * v_a).to_array(),
+                        d: d3.to_array(),
+                        cos_a,
+                    },
+                ));
+            }
         }
     }
 

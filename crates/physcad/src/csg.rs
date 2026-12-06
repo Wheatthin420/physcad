@@ -386,12 +386,13 @@ pub fn evaluate_with(graph: &Timeline, sketches: &[Sketch]) -> Result<Solid, Ker
                     ))
                 })?;
                 let (pa, pb) = match solved_pre.entities[ai].1 {
-                    crate::sketch::Entity::Line { a, b } => {
+                    crate::sketch::Entity::Line { a, b }
+                    | crate::sketch::Entity::Construction { a, b } => {
                         (point_xy(&solved_pre, a)?, point_xy(&solved_pre, b)?)
                     }
                     _ => {
                         return Err(KernelError(format!(
-                            "{name}: revolve axis {axis:?} must be a line entity"
+                            "{name}: revolve axis {axis:?} must be a line or construction entity"
                         )));
                     }
                 };

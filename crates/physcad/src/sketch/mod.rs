@@ -39,6 +39,32 @@ pub enum Entity {
         start: usize,
         end: usize,
     },
+    /// M9 conic: center point + major-axis ENDPOINT point (its offset from
+    /// the center gives direction and the semi-major length) + 1 own
+    /// param (semi-minor). CCW parameterization theta in [0, 2pi).
+    Ellipse {
+        center: usize,
+        major: usize,
+        semi_minor: f64,
+    },
+    /// M9 fit-point spline: Catmull-Rom chain through >= 2 point
+    /// entities (end tangents clamp to the end points). Owns no params:
+    /// the control points are the DOF.
+    Spline {
+        pts: Vec<usize>,
+    },
+    /// M9 closed shape: >= 3 point entities walked in order, self-closing
+    /// like a circle (never shares weld nodes with other chains).
+    Polygon {
+        pts: Vec<usize>,
+    },
+    /// M9 construction geometry (centerlines, axes): full line DOF model
+    /// (two point entities) but never part of a region boundary, drawn
+    /// dashed in the viewer, and legal as a revolve axis.
+    Construction {
+        a: usize,
+        b: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +210,38 @@ impl Sketch {
                 expect_point(*start, "start")?;
                 expect_point(*end, "end")?;
             }
+            Entity::Ellipse { center, major, .. } => {
+                expect_point(*center, "center")?;
+                expect_point(*major, "major-axis endpoint")?;
+            }
+            Entity::Spline { pts } => {
+                if pts.len() < 2 {
+                    return Err(SketchError(format!(
+                        "sketch {}: entity {name}: spline needs >= 2 control points, got {}",
+                        self.name,
+                        pts.len()
+                    )));
+                }
+                for (k, &p) in pts.iter().enumerate() {
+                    expect_point(p, &format!("control point #{k}"))?;
+                }
+            }
+            Entity::Polygon { pts } => {
+                if pts.len() < 3 {
+                    return Err(SketchError(format!(
+                        "sketch {}: entity {name}: polygon needs >= 3 points, got {}",
+                        self.name,
+                        pts.len()
+                    )));
+                }
+                for (k, &p) in pts.iter().enumerate() {
+                    expect_point(p, &format!("corner #{k}"))?;
+                }
+            }
+            Entity::Construction { a, b } => {
+                expect_point(*a, "endpoint a")?;
+                expect_point(*b, "endpoint b")?;
+            }
             Entity::Point { .. } => {}
         }
         self.entities.push((name.to_string(), e));
@@ -256,18 +314,28 @@ impl Sketch {
             Entity::Line { a, b } => vec![*a, *b],
             Entity::Circle { center, .. } => vec![*center],
             Entity::Arc { center, start, end } => vec![*center, *start, *end],
+            Entity::Ellipse { center, major, .. } => vec![*center, *major],
+            Entity::Spline { pts } | Entity::Polygon { pts } => pts.clone(),
+            Entity::Construction { a, b } => vec![*a, *b],
         }
     }
 
-    /// Total scalar DOF: point 2, circle 1 (radius), line/arc 0.
+    /// Scalar params OWNED by an entity kind (point coords are the point
+    /// entity's own 2; circles own the radius, ellipses the semi-minor).
+    fn kind_params(e: &Entity) -> usize {
+        match e {
+            Entity::Point { .. } => 2,
+            Entity::Circle { .. } | Entity::Ellipse { .. } => 1,
+            _ => 0,
+        }
+    }
+
+    /// Total scalar DOF: point 2, circle 1 (radius), ellipse 1
+    /// (semi-minor), line/arc/spline/polygon/construction 0.
     pub fn n_params(&self) -> usize {
         self.entities
             .iter()
-            .map(|(_, e)| match e {
-                Entity::Point { .. } => 2,
-                Entity::Circle { .. } => 1,
-                _ => 0,
-            })
+            .map(|(_, e)| Self::kind_params(e))
             .sum()
     }
 
@@ -275,16 +343,13 @@ impl Sketch {
     pub fn entity_dof(&self, i: usize) -> usize {
         self.entities[..i]
             .iter()
-            .map(|(_, e)| match e {
-                Entity::Point { .. } => 2,
-                Entity::Circle { .. } => 1,
-                _ => 0,
-            })
+            .map(|(_, e)| Self::kind_params(e))
             .sum()
     }
 
     /// Flattened parameter vector in DOF-layout order (x0 y0 x1 y1 ... plus
-    /// one radius slot after the center point of each circle).
+    /// one radius slot after the center point of each circle, one
+    /// semi-minor slot per ellipse).
     pub fn params_vec(&self) -> Vec<f64> {
         let mut v = Vec::with_capacity(self.n_params());
         for (_, e) in &self.entities {
@@ -294,6 +359,7 @@ impl Sketch {
                     v.push(*y);
                 }
                 Entity::Circle { radius, .. } => v.push(*radius),
+                Entity::Ellipse { semi_minor, .. } => v.push(*semi_minor),
                 _ => {}
             }
         }
@@ -314,6 +380,10 @@ impl Sketch {
                 }
                 Entity::Circle { radius, .. } => {
                     *radius = p[k];
+                    k += 1;
+                }
+                Entity::Ellipse { semi_minor, .. } => {
+                    *semi_minor = p[k];
                     k += 1;
                 }
                 _ => {}
@@ -390,17 +460,22 @@ impl Sketch {
 
     /// Polyline approximation of every entity, for rendering/debug export.
     /// Arcs sweep CCW from start to end; segment counts are deterministic
-    /// (max 7.5 deg per segment, circles 48-gons).
+    /// (max 7.5 deg per segment, circles 48-gons). M9 kinds: ellipses are
+    /// affine-sampled at uniform parameter using the larger semi-axis as
+    /// the curvature bound; splines are Catmull-Rom spans chord-sampled
+    /// with the span length as curvature bound; polygons are closed
+    /// chains; construction lines render like lines.
     pub fn polylines(&self, chord_tol_mm: f64) -> Vec<Vec<[f64; 2]>> {
         let pt = |i: usize| match self.entities[i].1 {
             Entity::Point { x, y } => [x, y],
             _ => unreachable!("entity kind checked at add time"),
         };
         let mut out = Vec::new();
-        for (_, e) in &self.entities {
+        for (ei, (_, e)) in self.entities.iter().enumerate() {
             match e {
                 Entity::Point { x, y } => out.push(vec![[*x, *y]]),
                 Entity::Line { a, b } => out.push(vec![pt(*a), pt(*b)]),
+                Entity::Construction { a, b } => out.push(vec![pt(*a), pt(*b)]),
                 Entity::Circle { center, radius } => {
                     let c = pt(*center);
                     out.push(sample_arc(
@@ -424,9 +499,57 @@ impl Sketch {
                     }
                     out.push(sample_arc(c, r, a0, a0 + sweep, chord_tol_mm));
                 }
+                Entity::Ellipse { .. } => {
+                    let (_, major_vec, b) = self.ellipse_frame(ei);
+                    let a = (major_vec[0].powi(2) + major_vec[1].powi(2)).sqrt();
+                    let r_eff = a.max(b);
+                    let segs = arc_segments(std::f64::consts::TAU, r_eff, chord_tol_mm);
+                    out.push(sample_ellipse(&self.ellipse_frame(ei), segs));
+                }
+                Entity::Spline { pts } => {
+                    let poly: Vec<[f64; 2]> = pts.iter().map(|&i| pt(i)).collect();
+                    let segs: Vec<usize> = poly
+                        .windows(2)
+                        .map(|w| {
+                            let span =
+                                ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                            arc_segments(std::f64::consts::PI, span.max(1e-9), chord_tol_mm)
+                        })
+                        .collect();
+                    out.push(catmull_rom(&poly, &segs));
+                }
+                Entity::Polygon { pts } => {
+                    let mut poly: Vec<[f64; 2]> = pts.iter().map(|&i| pt(i)).collect();
+                    poly.push(poly[0]);
+                    out.push(poly);
+                }
             }
         }
         out
+    }
+
+    /// Coordinates of a point entity (kind checked at add time).
+    pub fn point(&self, i: usize) -> [f64; 2] {
+        match self.entities[i].1 {
+            Entity::Point { x, y } => [x, y],
+            _ => unreachable!("entity kind checked at add time"),
+        }
+    }
+
+    /// Ellipse frame for entity `i`: (center, semi-major vector,
+    /// semi-minor length). The semi-major vector's length is `a`.
+    pub fn ellipse_frame(&self, i: usize) -> ([f64; 2], [f64; 2], f64) {
+        let Entity::Ellipse {
+            center,
+            major,
+            semi_minor,
+        } = self.entities[i].1
+        else {
+            unreachable!("ellipse_frame on {}", entity_kind(&self.entities[i].1));
+        };
+        let c = self.point(center);
+        let m = self.point(major);
+        (c, [m[0] - c[0], m[1] - c[1]], semi_minor)
     }
 }
 
@@ -436,18 +559,75 @@ pub fn entity_kind(e: &Entity) -> &'static str {
         Entity::Line { .. } => "line",
         Entity::Circle { .. } => "circle",
         Entity::Arc { .. } => "arc",
+        Entity::Ellipse { .. } => "ellipse",
+        Entity::Spline { .. } => "spline",
+        Entity::Polygon { .. } => "polygon",
+        Entity::Construction { .. } => "construction",
     }
 }
 
-fn sample_arc(c: [f64; 2], r: f64, a0: f64, a1: f64, chord_tol_mm: f64) -> Vec<[f64; 2]> {
-    let sweep = a1 - a0;
+/// Segment count for an arc of `sweep` rad at radius `r` under a chord
+/// sagitta budget of `chord_tol_mm` (shared by arcs, ellipses, splines).
+pub(crate) fn arc_segments(sweep: f64, r: f64, chord_tol_mm: f64) -> usize {
     // chord sagitta s = r(1-cos(dθ/2)) <= tol  =>  dθ <= 2 acos(1-tol/r)
     let dmax = if chord_tol_mm >= r {
         std::f64::consts::PI / 24.0 // tiny circle: fall back to 7.5-deg steps
     } else {
         2.0 * (1.0 - chord_tol_mm / r).acos()
     };
-    let segs = (sweep.abs() / dmax).ceil().max(1.0) as usize;
+    (sweep.abs() / dmax).ceil().max(1.0) as usize
+}
+
+/// Affine-sampled ellipse ring: p(θ) = c + a·cosθ·e1 + b·sinθ·e2 with
+/// uniform θ (an exact n-gon under the linear map of the unit circle).
+pub(crate) fn sample_ellipse(frame: &([f64; 2], [f64; 2], f64), segs: usize) -> Vec<[f64; 2]> {
+    let (c, maj, b) = *frame;
+    let a = (maj[0].powi(2) + maj[1].powi(2)).sqrt().max(1e-12);
+    let (e1x, e1y) = (maj[0] / a, maj[1] / a);
+    let (e2x, e2y) = (-e1y, e1x);
+    (0..segs)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / segs as f64;
+            let (co, si) = (t.cos(), t.sin());
+            [
+                c[0] + a * co * e1x + b * si * e2x,
+                c[1] + a * co * e1y + b * si * e2y,
+            ]
+        })
+        .collect()
+}
+
+/// Catmull-Rom chain through `poly` (end tangents clamped by repeating
+/// the end points); `segs[k]` subdivisions for span k. Deterministic.
+pub(crate) fn catmull_rom(poly: &[[f64; 2]], segs: &[usize]) -> Vec<[f64; 2]> {
+    let n = poly.len();
+    let mut out = Vec::new();
+    for i in 0..n - 1 {
+        let p0 = poly[i.saturating_sub(1)];
+        let p1 = poly[i];
+        let p2 = poly[i + 1];
+        let p3 = poly[(i + 2).min(n - 1)];
+        let steps = segs[i].max(1);
+        for k in 0..steps {
+            let t = k as f64 / steps as f64;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let cr = |q: &[f64; 2], r: &[f64; 2], s: &[f64; 2], u: &[f64; 2], c: usize| {
+                0.5 * (2.0 * r[c]
+                    + (-q[c] + s[c]) * t
+                    + (2.0 * q[c] - 5.0 * r[c] + 4.0 * s[c] - u[c]) * t2
+                    + (-q[c] + 3.0 * r[c] - 3.0 * s[c] + u[c]) * t3)
+            };
+            out.push([cr(&p0, &p1, &p2, &p3, 0), cr(&p0, &p1, &p2, &p3, 1)]);
+        }
+    }
+    out.push(poly[n - 1]);
+    out
+}
+
+fn sample_arc(c: [f64; 2], r: f64, a0: f64, a1: f64, chord_tol_mm: f64) -> Vec<[f64; 2]> {
+    let sweep = a1 - a0;
+    let segs = arc_segments(sweep, r, chord_tol_mm);
     let d = sweep / segs as f64;
     (0..=segs)
         .map(|k| {

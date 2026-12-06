@@ -455,6 +455,7 @@ fn param_labels(sk: &Sketch) -> Vec<String> {
                 out.push(format!("{name}.y"));
             }
             super::Entity::Circle { .. } => out.push(format!("{name}.r")),
+            super::Entity::Ellipse { .. } => out.push(format!("{name}.b")),
             _ => {}
         }
     }

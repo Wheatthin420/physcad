@@ -191,6 +191,60 @@ pub fn regions(
                     b: usize::MAX,
                 });
             }
+            // M9 construction geometry is never a region boundary (same
+            // rule the revolve axis skip implements explicitly).
+            super::Entity::Construction { .. } => {}
+            super::Entity::Ellipse { .. } => {
+                let (c, maj, b) = sk.ellipse_frame(ei);
+                let a = (maj[0].powi(2) + maj[1].powi(2)).sqrt();
+                let r_eff = a.max(b);
+                if r_eff <= weld_tol {
+                    return Err(SketchError(format!(
+                        "sketch {}: ellipse {name:?} semi-axes {a},{b} too small to close a loop",
+                        sk.name
+                    )));
+                }
+                let n = sample.segments(TAU, r_eff);
+                chains.push(Chain {
+                    ent: name.clone(),
+                    pts: super::sample_ellipse(&(c, maj, b), n),
+                    ring: true,
+                    a: usize::MAX,
+                    b: usize::MAX,
+                });
+            }
+            super::Entity::Polygon { pts } => {
+                let poly: Vec<[f64; 2]> = pts.iter().map(|&i| pt(i)).collect();
+                chains.push(Chain {
+                    ent: name.clone(),
+                    pts: poly,
+                    ring: true,
+                    a: usize::MAX,
+                    b: usize::MAX,
+                });
+            }
+            super::Entity::Spline { pts } => {
+                let poly: Vec<[f64; 2]> = pts.iter().map(|&i| pt(i)).collect();
+                // per-span budget: treat each Catmull span as a half-turn
+                // of a circle whose radius is the span length (uniform,
+                // deterministic; the exact-poly gates pin the numbers).
+                let segs: Vec<usize> = poly
+                    .windows(2)
+                    .map(|w| {
+                        let span =
+                            ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                        sample.segments(std::f64::consts::PI, span.max(1e-9))
+                    })
+                    .collect();
+                let sampled = super::catmull_rom(&poly, &segs);
+                chains.push(Chain {
+                    ent: name.clone(),
+                    pts: sampled,
+                    ring: false,
+                    a: usize::MAX,
+                    b: usize::MAX,
+                });
+            }
         }
     }
     if chains.is_empty() {

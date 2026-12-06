@@ -90,6 +90,32 @@ fails to converge is a warning, not a build error, until features need it).
 Example: examples/sketch-bracket.pcm (rectangle + fillet circle tangent
 to two edges + quarter arc; 17 eqs / 17 params -> dof 0, max|res| 5.7e-14).
 
+### M9 additions: ellipse, spline, polygon/rect, construction geometry
+
+    el = ellipse(sk, CENTER, MAJOR_PT, SEMI_MINOR)
+                                     # MAJOR_PT's offset from CENTER gives
+                                     # the axis direction and semi-major a;
+                                     # the entity owns 1 param (semi-minor b)
+    sp = spline(sk, P1, P2, ...)     # Catmull-Rom fit chain through >= 2
+                                     # points (end tangents clamp); 0 own params
+    pg = polygon(sk, P1, P2, ...)    # closed chain >= 3 points; self-contained
+                                     # ring like a circle (no shared weld nodes)
+    rq = rect(sk, P1, P2)            # axis-aligned rectangle from two opposite
+                                     # corners; the other two corners are added
+                                     # as internal points named `rq$c0`/`rq$c2`
+                                     # ('$' is not an identifier char, so user
+                                     # name collisions are impossible; the
+                                     # internal corners are free points — they
+                                     # stay rectangular only as long as nothing
+                                     # drags the declared corners)
+    cl = cline(sk, P1, P2)           # construction line / centerline: never
+                                     # part of a region boundary, drawn dashed,
+                                     # and accepted as a revolve axis
+
+Spline walls and ellipse walls have no analytic
+face-name records yet (docs/NAMING.md FM-1: those walls land in the unmatched
+triangle group); polygon edges name one plane wall each (`wall:NAME#k`).
+
 ## M5: extrude / revolve — sketch regions become solids
 
 Sketch-backed geometry NODES (they enter the CSG graph, compose with
