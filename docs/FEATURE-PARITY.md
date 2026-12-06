@@ -7,14 +7,14 @@ source HTML `sha256 2b522ee496148bf93f421906ee808c7512ceca56d5d347791218702df849
 This ledger records only their **function names** — their prose, wording and UI layout
 are not copied into this repo. Feature behaviour is not protectable; their text and look are.
 
-## Score: 222 target functions — ours **DONE 8, PARTIAL 27, MISSING 187**
+## Score: 222 target functions — ours **DONE 9, PARTIAL 26, MISSING 187**
 
 33 rows are gated on a curved-surface (B-rep) kernel, flagged **K**.
 
 | Section | target | done | partial | missing |
 |---|---|---|---|---|
 | Modeling | 36 | 1 | 6 | 29 |
-| Sketch | 18 | 1 | 6 | 11 |
+| Sketch | 18 | 2 | 5 | 11 |
 | 3D Sketch (Labs) | 5 | 0 | 0 | 5 |
 | Assemblies and joints | 16 | 0 | 0 | 16 |
 | Sheet metal | 9 | 0 | 0 | 9 |
@@ -117,8 +117,8 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Project Silhouette | MISSING |  | - |
 | Slice | MISSING |  | - |
 | Dimensions | PARTIAL |  | Distance/Angle/Radius constraints ARE the driving dims; no driven (reference) dims, no formulas in a dimension |
-| Constraints | PARTIAL |  | ours 10: Coincident, Distance, Angle, Horizontal, Vertical, Radius, TangentLineCircle, TangentLineArc, TangentCircles, Fix (own LM solver, dual-number exact Jacobians); target 14: missing parallel, perpendicular, equal, concentric, on-curve, symmetric, equal-spacing |
-| Construction and centerlines | PARTIAL |  | M9: cline entities render dashed in the capture stage, are excluded from region boundaries by construction, and are legal revolve axes (m9_gates cline-revolve exact annulus); no diameter dimensions through centerlines yet |
+| Constraints | DONE |  | all 14 target names covered: ours 10 (Coincident, Distance, Angle, Horizontal, Vertical, Radius, Tangent x3, Fix) + M9 7 (parallel, perpendicular, equal, concentric, on-curve, symmetric, equal_spacing) — own LM solver, dual-number exact Jacobians; m9_gates.rs closed-form gates (max\|res\| ≤ 3.9e-13, dof as designed). Fully-constrained-green UI is a later GUI rung |
+| Construction and centerlines | PARTIAL |  | M9: cline entities are excluded from region boundaries by construction and are legal revolve axes (m9_gates cline-revolve exact annulus); dashed viewer render + diameter dimensions pending |
 | Grid Snap | MISSING |  | - |
 | Sketch on any face | MISSING |  | - |
 | Clean Up Vectors | MISSING |  | - |

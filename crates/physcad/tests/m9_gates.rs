@@ -11,6 +11,293 @@ use physcad::model::parse_model;
 
 use physcad::sketch::{Entity, Sketch};
 
+use physcad::sketch::solver;
+
+const DOD_TOL: f64 = 1e-9;
+
+fn report_case(tag: &str, r: &solver::SolveReport) {
+    eprintln!(
+        "[{tag}] status={:?} iters={} max|res|={:.3e} l2={:.3e} rank={}/{} dof={} eqs={}",
+        r.status,
+        r.iterations,
+        r.max_residual,
+        r.l2_residual,
+        r.rank,
+        r.n_params,
+        r.dof,
+        r.n_equations
+    );
+    if !r.redundant.is_empty() {
+        eprintln!("[{tag}] redundant constraints: {:?}", r.redundant);
+    }
+}
+
+fn solve_src(src: &str, tag: &str) -> (physcad::sketch::Sketch, solver::SolveReport) {
+    let m = parse_model(src, "m9.pcm").expect("parse");
+    let sk = m.sketches.first().expect("one sketch");
+    let (solved, rep) = solver::solve(sk);
+    report_case(tag, &rep);
+    assert_eq!(rep.status, solver::SolveStatus::Solved, "{tag}: {rep}");
+    assert!(
+        rep.max_residual < DOD_TOL,
+        "{tag} residual {}",
+        rep.max_residual
+    );
+    (solved, rep)
+}
+
+fn pt(sk: &physcad::sketch::Sketch, name: &str) -> [f64; 2] {
+    sk.point(sk.entity_index(name).unwrap())
+}
+fn rad(sk: &physcad::sketch::Sketch, name: &str) -> f64 {
+    match sk.entities[sk.entity_index(name).unwrap()].1 {
+        physcad::sketch::Entity::Circle { radius, .. } => radius,
+        _ => panic!("{name} not a circle"),
+    }
+}
+fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+}
+
+// ------------------------------------------------------------- constraints
+
+#[test]
+fn parallel_and_perpendicular_fully_constrain_free_endpoints() {
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        a = point(s, 0, 0)
+        b = point(s, 10, 0)
+        ab = line(s, a, b)
+        fa = fix(a, 0, 0)
+        fb = fix(b, 10, 0)
+        c = point(s, 2, 4)
+        d = point(s, 8, 3.5)
+        cd = line(s, c, d)
+        fc = fix(c, 2, 4)
+        par = parallel(cd, ab)
+        dl  = distance(c, d, 6)
+        e = point(s, 5, 0)
+        h = point(s, 6, 6)
+        eh = line(s, e, h)
+        fe = fix(e, 5, 0)
+        per = perpendicular(eh, ab)
+        hl = distance(e, h, 3)
+        ",
+        "parallel-perp",
+    );
+    assert_eq!(rep.dof, 0, "fully constrained");
+    assert!(rep.redundant.is_empty());
+    assert!(
+        close(pt(&solved, "d"), [8.0, 4.0]),
+        "d = {:?}",
+        pt(&solved, "d")
+    );
+    assert!(
+        close(pt(&solved, "h"), [5.0, 3.0]),
+        "h = {:?}",
+        pt(&solved, "h")
+    );
+}
+
+#[test]
+fn equal_length_and_equal_radius_solve_exact() {
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        p = point(s, 0, 0)
+        q = point(s, 6, 0)
+        r = point(s, 0, 3)
+        sv = point(s, 0.2, 7.1)
+        pq = line(s, p, q)
+        rs = line(s, r, sv)
+        fp = fix(p, 0, 0)
+        fq = fix(q, 6, 0)
+        fr = fix(r, 0, 3)
+        vs = vertical(rs)
+        eq = equal(pq, rs)
+        o1 = point(s, 0, 0)
+        o2 = point(s, 8, 1)
+        c1 = circle(s, o1, 3)
+        c2 = circle(s, o2, 5)
+        fo1 = fix(o1, 0, 0)
+        fo2 = fix(o2, 8, 1)
+        eqr = equal(c1, c2)
+        r4 = radius(c1, 4)
+        ",
+        "equal",
+    );
+    assert_eq!(rep.dof, 0);
+    // |pq| = 6, rs vertical through (0,3): sv lands at (0, 9) (the branch
+    // nearest the (0.2, 7.1) guess)
+    assert!(
+        close(pt(&solved, "sv"), [0.0, 9.0]),
+        "sv = {:?}",
+        pt(&solved, "sv")
+    );
+    assert!((rad(&solved, "c1") - 4.0).abs() < 1e-9);
+    assert!((rad(&solved, "c2") - 4.0).abs() < 1e-9);
+}
+
+#[test]
+fn concentric_plus_equal_merges_circle_and_arc_carrier() {
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        o3 = point(s, 20, 0)
+        c3 = circle(s, o3, 2.5)
+        fo = fix(o3, 20, 0)
+        r25 = radius(c3, 2.5)
+        o4 = point(s, 19.8, 0.2)
+        st = point(s, 22.4, 0.1)
+        en = point(s, 21.0, 2.0)
+        fen = fix(en, 21, 2)
+        ar = arc(s, o4, st, en)
+        con = concentric(c3, ar)
+        eq = equal(c3, ar)
+        ",
+        "concentric-equal",
+    );
+    // start slides on the merged carrier: dof 1, honestly reported
+    assert_eq!(rep.dof, 1, "start point free along circle");
+    assert!(
+        close(pt(&solved, "o4"), [20.0, 0.0]),
+        "o4 = {:?}",
+        pt(&solved, "o4")
+    );
+    let stp = pt(&solved, "st");
+    let r = ((stp[0] - 20.0).powi(2) + (stp[1] - 0.0).powi(2)).sqrt();
+    eprintln!("[concentric-equal] arc radius {r:.12}");
+    assert!((r - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn symmetric_about_centerline_reflects_exactly() {
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        pa = point(s, 0, -5)
+        pb = point(s, 0, 5)
+        cl = cline(s, pa, pb)
+        fpa = fix(pa, 0, -5)
+        fpb = fix(pb, 0, 5)
+        u = point(s, 3.2, 2.1)
+        v = point(s, -2.9, 1.7)
+        fu = fix(u, 3, 2)
+        sym = symmetric(u, v, cl)
+        ",
+        "symmetric",
+    );
+    assert_eq!(rep.dof, 0);
+    assert!(
+        close(pt(&solved, "v"), [-3.0, 2.0]),
+        "v = {:?}",
+        pt(&solved, "v")
+    );
+}
+
+#[test]
+fn equal_spacing_lands_the_midpoint_on_exact_arithmetic_progression() {
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        p0 = point(s, 0, 0)
+        p1 = point(s, 4.9, 0.02)
+        p2 = point(s, 10, 0)
+        fp0 = fix(p0, 0, 0)
+        fp2 = fix(p2, 10, 0)
+        esp = equal_spacing(p0, p1, p2)
+        ",
+        "equal-spacing",
+    );
+    assert_eq!(rep.dof, 0);
+    assert!(
+        close(pt(&solved, "p1"), [5.0, 0.0]),
+        "p1 = {:?}",
+        pt(&solved, "p1")
+    );
+}
+
+#[test]
+fn oncurve_pins_points_on_line_circle_and_ellipse_carriers() {
+    // line carrier: q at y=2 on circle r=5 -> x = sqrt(21) (positive root
+    // from the 3.1 guess). ellipse carrier (a=10,b=6 via radius-on-ellipse):
+    // w at y=2 -> x = 10*sqrt(1 - 4/36) = 20*sqrt(2)/3.
+    let (solved, rep) = solve_src(
+        "s = newsketch()
+        o = point(s, 0, 0)
+        ci = circle(s, o, 5)
+        fo = fix(o, 0, 0)
+        rc5 = radius(ci, 5)
+        q = point(s, 3.1, 2.9)
+        oc1 = oncurve(q, ci)
+        la = point(s, 0, 2)
+        lb = point(s, 8, 2)
+        hl = cline(s, la, lb)
+        fla = fix(la, 0, 2)
+        flb = fix(lb, 8, 2)
+        oc2 = oncurve(q, hl)
+        ec = point(s, 0, 0)
+        em = point(s, 10, 0)
+        el = ellipse(s, ec, em, 5.5)
+        fec = fix(ec, 0, 0)
+        fem = fix(em, 10, 0)
+        rb = radius(el, 6)
+        w = point(s, 4, 2.5)
+        oc3 = oncurve(w, el)
+        la2 = point(s, 0, 2.5)
+        lb2 = point(s, 8, 2.5)
+        hl2 = cline(s, la2, lb2)
+        fla2 = fix(la2, 0, 2.5)
+        flb2 = fix(lb2, 8, 2.5)
+        oc4 = oncurve(w, hl2)
+        ",
+        "oncurve",
+    );
+    assert_eq!(rep.dof, 0);
+    let q = pt(&solved, "q");
+    let x21 = 21.0f64.sqrt();
+    eprintln!(
+        "[oncurve] q=({:.12}, {:.12}) want ({:.12}, 2)",
+        q[0], q[1], x21
+    );
+    assert!((q[0] - x21).abs() < 1e-9 && (q[1] - 2.0).abs() < 1e-9);
+    let w = pt(&solved, "w");
+    let xwant: f64 = 10.0 * (1.0 - 6.25f64 / 36.0).sqrt();
+    eprintln!(
+        "[oncurve] w=({:.12}, {:.12}) want ({:.12}, 2.5)",
+        w[0], w[1], xwant
+    );
+    assert!((w[0] - xwant).abs() < 1e-9 && (w[1] - 2.5).abs() < 1e-9);
+    // rotated frame: implicit eq must hold off-axis too (residual gate above
+    // already proves it; spot-check the semi-minor landed)
+    let el_i = solved.entity_index("el").unwrap();
+    let (c, maj, b) = solved.ellipse_frame(el_i);
+    let _ = (c, maj);
+    assert!((b - 6.0).abs() < 1e-9, "radius() on ellipse set semi-minor");
+}
+
+#[test]
+fn m9_constraint_parse_errors_name_the_operand_kinds() {
+    let e = parse_model(
+        "s = newsketch()\na = point(s,0,0)\nb = point(s,1,0)\noc = oncurve(a, b)",
+        "x.pcm",
+    )
+    .unwrap_err();
+    assert!(e.msg.contains("oncurve(P, point)"), "{e}");
+    let e = parse_model(
+        "s = newsketch()\na = point(s,0,0)\nb = point(s,5,0)\nl = line(s,a,b)\nc = circle(s,a,2)\neq = equal(l, c)",
+        "x.pcm",
+    )
+    .unwrap_err();
+    assert!(e.msg.contains("equal(line, circle)"), "{e}");
+    let e = parse_model(
+        "s = newsketch()\na = point(s,0,0)\nb = point(s,1,0)\npar = parallel(a, b)",
+        "x.pcm",
+    )
+    .unwrap_err();
+    assert!(
+        e.msg
+            .contains("operand a #0 is point, must be line or construction"),
+        "{e}"
+    );
+}
+
 // ---------------------------------------------------------------- entities
 
 #[test]

@@ -22,6 +22,11 @@
 //!   NAME = horizontal(L) | vertical(L) | radius(C, R) | fix(P, X, Y)
 //!   NAME = tangent(L, C) | tangent(L, ARC) | tangent(C1, C2)
 //!
+//!   # --- M9: seven more constraints (parity ledger's missing set) ---
+//!   NAME = parallel(L1, L2) | perpendicular(L1, L2) | equal(A, B)
+//!   NAME = concentric(C1, C2) | oncurve(P, CURVE) | symmetric(P1, P2, AXIS)
+//!   NAME = equal_spacing(P1, P2, P3)   # (b-a)-(c-b) = 0, 2 eqs
+//!
 //!   # --- M9: more entity kinds (see docs/MODEL_FILE.md for semantics) ---
 //!   NAME = ellipse(SKETCH, CENTER, MAJOR_PT, SEMI_MINOR)
 //!   NAME = spline(SKETCH, P1, P2, ...)   # Catmull-Rom through >= 2 points
@@ -180,6 +185,13 @@ fn is_sketch_call(call: &str) -> bool {
             | "radius"
             | "tangent"
             | "fix"
+            | "parallel"
+            | "perpendicular"
+            | "equal"
+            | "concentric"
+            | "oncurve"
+            | "symmetric"
+            | "equal_spacing"
     )
 }
 
@@ -533,6 +545,123 @@ fn apply_sketch_call(
             let (x, y) = (num(&args[1])?, num(&args[2])?);
             sketches[sa]
                 .add_constraint(name, Constraint::Fix { p: ia, x, y })
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        // --- M9 constraints (kind-dispatched pair ops like tangent) ---
+        "parallel" | "perpendicular" => {
+            argc(2)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            let c = if call == "parallel" {
+                Constraint::Parallel { a: ia, b: ib }
+            } else {
+                Constraint::Perpendicular { a: ia, b: ib }
+            };
+            sketches[sa]
+                .add_constraint(name, c)
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        "equal" => {
+            argc(2)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            let ka = entity_kind_name(sketches, sa, ia);
+            let kb = entity_kind_name(sketches, sb, ib);
+            let c = match (ka, kb) {
+                ("line", "line") | ("construction", "line") | ("line", "construction") => {
+                    Constraint::EqualLength { a: ia, b: ib }
+                }
+                ("construction", "construction") => Constraint::EqualLength { a: ia, b: ib },
+                ("circle", "circle") => Constraint::EqualCircles { a: ia, b: ib },
+                ("arc", "arc") => Constraint::EqualArcs { a: ia, b: ib },
+                ("circle", "arc") => Constraint::EqualCircleArc {
+                    circle: ia,
+                    arc: ib,
+                },
+                ("arc", "circle") => Constraint::EqualArcCircle {
+                    arc: ia,
+                    circle: ib,
+                },
+                _ => {
+                    return Err(err(
+                        1,
+                        format!(
+                            "equal({ka}, {kb}): needs line/line, circle/circle, arc/arc or circle/arc"
+                        ),
+                    ));
+                }
+            };
+            sketches[sa]
+                .add_constraint(name, c)
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        "concentric" => {
+            argc(2)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            sketches[sa]
+                .add_constraint(name, Constraint::Concentric { a: ia, b: ib })
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        "oncurve" => {
+            argc(2)?;
+            let (sa, ip) = find_ent(&args[0])?;
+            let (sb, ic) = find_ent(&args[1])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            let kc = entity_kind_name(sketches, sb, ic);
+            let c = match kc {
+                "line" | "construction" => Constraint::OnLine { p: ip, line: ic },
+                "circle" => Constraint::OnCircle { p: ip, circle: ic },
+                "arc" => Constraint::OnArc { p: ip, arc: ic },
+                "ellipse" => Constraint::OnEllipse { p: ip, ellipse: ic },
+                other => {
+                    return Err(err(
+                        1,
+                        format!("oncurve(P, {other}): curve must be line/cline/circle/arc/ellipse"),
+                    ));
+                }
+            };
+            sketches[sa]
+                .add_constraint(name, c)
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        "symmetric" => {
+            argc(3)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            let (sc, ic) = find_ent(&args[2])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            same_sketch(sketches, call, sa, sa, sc, file, lineno)?;
+            sketches[sa]
+                .add_constraint(
+                    name,
+                    Constraint::Symmetric {
+                        a: ia,
+                        b: ib,
+                        axis: ic,
+                    },
+                )
+                .map_err(|e| err(1, e.to_string()))?;
+        }
+        "equal_spacing" => {
+            argc(3)?;
+            let (sa, ia) = find_ent(&args[0])?;
+            let (sb, ib) = find_ent(&args[1])?;
+            let (sc, ic) = find_ent(&args[2])?;
+            same_sketch(sketches, call, sa, sa, sb, file, lineno)?;
+            same_sketch(sketches, call, sa, sa, sc, file, lineno)?;
+            sketches[sa]
+                .add_constraint(
+                    name,
+                    Constraint::EqualSpacing {
+                        a: ia,
+                        b: ib,
+                        c: ic,
+                    },
+                )
                 .map_err(|e| err(1, e.to_string()))?;
         }
         _ => return Err(err(1, format!("unknown sketch call {call:?}"))),

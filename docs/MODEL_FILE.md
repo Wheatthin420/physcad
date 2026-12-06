@@ -116,6 +116,28 @@ Spline walls and ellipse walls have no analytic
 face-name records yet (docs/NAMING.md FM-1: those walls land in the unmatched
 triangle group); polygon edges name one plane wall each (`wall:NAME#k`).
 
+### M9 additions: seven constraints (the parity ledger's missing set)
+
+    pl = parallel(L1, L2)            # cross(dir1, dir2) = 0, 1 eq; cline OK
+    pe = perpendicular(L1, L2)       # dot(dir1, dir2) = 0, 1 eq; cline OK
+    eq = equal(A, B)                 # kind-dispatched like tangent():
+                                     # line/line equal lengths (1 eq),
+                                     # circle/circle, arc/arc, circle/arc
+                                     # equal radii (1 eq); mixed families
+                                     # (line vs circle) are rejected
+    cn = concentric(C1, C2)          # centers coincide, 2 eqs; circle/arc/
+                                     # ellipse operands
+    oc = oncurve(P, CURVE)           # point on line/cline/circle/arc/
+                                     # ellipse, 1 eq. Arc: the carrier
+                                     # circle (v1: not the angular span).
+                                     # Ellipse: implicit frame equation.
+    sm = symmetric(P1, P2, AXIS)     # mirror about a line/cline: midpoint
+                                     # on the axis + chord perp, 2 eqs
+    es = equal_spacing(P1, P2, P3)   # (b-a)-(c-b) = 0, 2 eqs
+
+`radius()` also accepts an ellipse and then constrains its semi-minor
+(the semi-major stays carried by MAJOR_PT).
+
 ## M5: extrude / revolve — sketch regions become solids
 
 Sketch-backed geometry NODES (they enter the CSG graph, compose with

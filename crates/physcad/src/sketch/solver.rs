@@ -289,6 +289,84 @@ fn eval_term<S: Scalar>(c: &Constraint, s: &[S]) -> Vec<S> {
             vec![hypot(s[3] - s[0], s[4] - s[1]) - s[2] - s[5]]
         }
         Constraint::Fix { x, y, .. } => vec![s[0] - S::from(*x), s[1] - S::from(*y)],
+        // --- M9 constraint terms (slot layouts = Sketch::term_params) ---
+        Constraint::Parallel { .. } => {
+            // slots: line a (4), line b (4)
+            let (d1x, d1y) = (s[2] - s[0], s[3] - s[1]);
+            let (d2x, d2y) = (s[6] - s[4], s[7] - s[5]);
+            vec![d1x * d2y - d1y * d2x]
+        }
+        Constraint::Perpendicular { .. } => {
+            let (d1x, d1y) = (s[2] - s[0], s[3] - s[1]);
+            let (d2x, d2y) = (s[6] - s[4], s[7] - s[5]);
+            vec![d1x * d2x + d1y * d2y]
+        }
+        Constraint::EqualLength { .. } | Constraint::EqualArcs { .. } => {
+            // both layouts are two measured point pairs (line endpoints
+            // / arc center+start): same residual form.
+            let l1 = hypot(s[2] - s[0], s[3] - s[1]);
+            let l2 = hypot(s[6] - s[4], s[7] - s[5]);
+            vec![l1 - l2]
+        }
+        Constraint::EqualCircles { .. } => {
+            // slots: c1 (2) r1, c2 (2) r2
+            vec![s[2] - s[5]]
+        }
+        Constraint::EqualCircleArc { .. } => {
+            // slots: c1 (2) r1, c2 (2) start2 (2)
+            let r2 = hypot(s[5] - s[3], s[6] - s[4]);
+            vec![s[2] - r2]
+        }
+        Constraint::EqualArcCircle { .. } => {
+            // slots: c1 (2) start1 (2), c2 (2) r2
+            let r1 = hypot(s[2] - s[0], s[3] - s[1]);
+            vec![r1 - s[6]]
+        }
+        Constraint::Concentric { .. } => vec![s[0] - s[2], s[1] - s[3]],
+        Constraint::OnLine { .. } => {
+            // slots: line (4), point (2)
+            vec![side_dist(s[0], s[1], s[2], s[3], s[4], s[5])]
+        }
+        Constraint::OnCircle { .. } => {
+            // slots: center (2) r, point (2)
+            vec![hypot(s[3] - s[0], s[4] - s[1]) - s[2]]
+        }
+        Constraint::OnArc { .. } => {
+            // slots: center (2) start (2), point (2): carrier circle
+            let r = hypot(s[2] - s[0], s[3] - s[1]);
+            vec![hypot(s[4] - s[0], s[5] - s[1]) - r]
+        }
+        Constraint::OnEllipse { .. } => {
+            // slots: center (2) major-end (2) semi-minor, point (2).
+            // Implicit frame equation: ((q.u)^2)/|u|^4 + ((q.u_perp)^2)/
+            // (|u|^2 b^2) = 1; the 1e-300 floors only bias f64 results
+            // (< 1e-150) and keep Dual smooth at degenerate frames.
+            let (qx, qy) = (s[5] - s[0], s[6] - s[1]);
+            let (ux, uy) = (s[2] - s[0], s[3] - s[1]);
+            let b = s[4];
+            let a2 = ux * ux + uy * uy + S::from(1e-300);
+            let b2 = b * b + S::from(1e-300);
+            let qd_u = qx * ux + qy * uy;
+            let qd_v = qy * ux - qx * uy; // q . rot90ccw(u), rot90ccw(u) = (-uy, ux)
+            vec![(qd_u * qd_u) / (a2 * a2) + (qd_v * qd_v) / (a2 * b2) - S::from(1.0)]
+        }
+        Constraint::Symmetric { .. } => {
+            // slots: point a (2), point b (2), axis line (4)
+            let mx = (s[0] + s[2]) / S::from(2.0);
+            let my = (s[1] + s[3]) / S::from(2.0);
+            let on_axis = side_dist(s[4], s[5], s[6], s[7], mx, my);
+            let d = s[6] - s[4];
+            let e = s[7] - s[5];
+            let chord_perp = (s[2] - s[0]) * d + (s[3] - s[1]) * e;
+            vec![on_axis, chord_perp]
+        }
+        Constraint::EqualSpacing { .. } => {
+            // slots: a (2) b (2) c (2); (b-a)-(c-b) = 0
+            vec![
+                s[2] * S::from(2.0) - s[0] - s[4],
+                s[3] * S::from(2.0) - s[1] - s[5],
+            ]
+        }
     }
 }
 

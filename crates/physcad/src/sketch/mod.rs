@@ -120,6 +120,78 @@ pub enum Constraint {
         x: f64,
         y: f64,
     },
+    /// M9: direction of line `a` parallel to line `b`
+    /// (cross(dir_a, dir_b) = 0, 1 eq). Construction lines allowed.
+    Parallel {
+        a: usize,
+        b: usize,
+    },
+    /// M9: dir(a) . dir(b) = 0 (1 eq). Construction lines allowed.
+    Perpendicular {
+        a: usize,
+        b: usize,
+    },
+    /// M9: equal line lengths (1 eq). Kind split like `tangent()`: the
+    /// slot layout the term reads depends on the operand kinds.
+    EqualLength {
+        a: usize,
+        b: usize,
+    },
+    /// M9: equal circle radii / arc radii / mixed (1 eq each).
+    EqualCircles {
+        a: usize,
+        b: usize,
+    },
+    EqualArcs {
+        a: usize,
+        b: usize,
+    },
+    EqualCircleArc {
+        circle: usize,
+        arc: usize,
+    },
+    EqualArcCircle {
+        arc: usize,
+        circle: usize,
+    },
+    /// M9: centers of two circle/arc/ellipse entities coincide (2 eqs).
+    Concentric {
+        a: usize,
+        b: usize,
+    },
+    /// M9: point lies on a carrier (1 eq). Split by curve kind:
+    /// ellipse uses the implicit-frame equation, arc the carrier circle
+    /// (on the carrier, not inside the angular span — v1 semantics).
+    OnLine {
+        p: usize,
+        line: usize,
+    },
+    OnCircle {
+        p: usize,
+        circle: usize,
+    },
+    OnArc {
+        p: usize,
+        arc: usize,
+    },
+    OnEllipse {
+        p: usize,
+        ellipse: usize,
+    },
+    /// M9: points `a` and `b` mirror-symmetric about line `axis`
+    /// (2 eqs: midpoint on the axis, chord perpendicular to it).
+    Symmetric {
+        a: usize,
+        b: usize,
+        axis: usize,
+    },
+    /// M9: three points with equal spacing: (b - a) - (c - b) = 0
+    /// (2 eqs; implies collinear + equidistant).
+    EqualSpacing {
+        a: usize,
+        b: usize,
+        c: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -274,8 +346,10 @@ impl Sketch {
         };
         const PT: &[&str] = &["point"];
         const LN: &[&str] = &["line"];
+        const LNCL: &[&str] = &["line", "construction"];
         const CR: &[&str] = &["circle"];
         const ARC: &[&str] = &["arc"];
+        const CC: &[&str] = &["circle", "arc", "ellipse"];
         match &c {
             Constraint::Coincident { a, b } | Constraint::Distance { a, b, .. } => {
                 need(*a, "operand a", PT)?;
@@ -286,7 +360,10 @@ impl Sketch {
                 need(*b, "operand b", LN)?;
             }
             Constraint::Horizontal { l } | Constraint::Vertical { l } => need(*l, "line", LN)?,
-            Constraint::Radius { c, .. } => need(*c, "circle-or-arc", &["circle", "arc"])?,
+            Constraint::Radius { c, .. } => {
+                // on an ellipse the value constrains its semi-minor
+                need(*c, "circle-arc-or-ellipse", CC)?;
+            }
             Constraint::TangentLineCircle { line, circle } => {
                 need(*line, "line", LN)?;
                 need(*circle, "circle", CR)?;
@@ -300,6 +377,60 @@ impl Sketch {
                 need(*b, "circle b", CR)?;
             }
             Constraint::Fix { p, .. } => need(*p, "point", PT)?,
+            Constraint::Parallel { a, b } | Constraint::Perpendicular { a, b } => {
+                need(*a, "operand a", LNCL)?;
+                need(*b, "operand b", LNCL)?;
+            }
+            Constraint::EqualLength { a, b } => {
+                need(*a, "operand a", LNCL)?;
+                need(*b, "operand b", LNCL)?;
+            }
+            Constraint::EqualCircles { a, b } => {
+                need(*a, "operand a", CR)?;
+                need(*b, "operand b", CR)?;
+            }
+            Constraint::EqualArcs { a, b } => {
+                need(*a, "operand a", ARC)?;
+                need(*b, "operand b", ARC)?;
+            }
+            Constraint::EqualCircleArc { circle, arc } => {
+                need(*circle, "circle", CR)?;
+                need(*arc, "arc", ARC)?;
+            }
+            Constraint::EqualArcCircle { arc, circle } => {
+                need(*arc, "arc", ARC)?;
+                need(*circle, "circle", CR)?;
+            }
+            Constraint::Concentric { a, b } => {
+                need(*a, "operand a", CC)?;
+                need(*b, "operand b", CC)?;
+            }
+            Constraint::OnLine { p, line } => {
+                need(*p, "point", PT)?;
+                need(*line, "line", LNCL)?;
+            }
+            Constraint::OnCircle { p, circle } => {
+                need(*p, "point", PT)?;
+                need(*circle, "circle", CR)?;
+            }
+            Constraint::OnArc { p, arc } => {
+                need(*p, "point", PT)?;
+                need(*arc, "arc", ARC)?;
+            }
+            Constraint::OnEllipse { p, ellipse } => {
+                need(*p, "point", PT)?;
+                need(*ellipse, "ellipse", &["ellipse"])?;
+            }
+            Constraint::Symmetric { a, b, axis } => {
+                need(*a, "point a", PT)?;
+                need(*b, "point b", PT)?;
+                need(*axis, "axis", LNCL)?;
+            }
+            Constraint::EqualSpacing { a, b, c } => {
+                need(*a, "point a", PT)?;
+                need(*b, "point b", PT)?;
+                need(*c, "point c", PT)?;
+            }
         }
         self.constraints.push(NamedConstraint {
             name: name.to_string(),
@@ -419,6 +550,25 @@ impl Sketch {
                 point(*start, v);
             }
         };
+        let anyline = |i: usize, v: &mut Vec<usize>| {
+            if let Entity::Line { a, b } | Entity::Construction { a, b } = &self.entities[i].1 {
+                point(*a, v);
+                point(*b, v);
+            }
+        };
+        let center = |i: usize, v: &mut Vec<usize>| match &self.entities[i].1 {
+            Entity::Circle { center, .. }
+            | Entity::Arc { center, .. }
+            | Entity::Ellipse { center, .. } => point(*center, v),
+            _ => {}
+        };
+        let ellipse = |i: usize, v: &mut Vec<usize>| {
+            if let Entity::Ellipse { center, major, .. } = &self.entities[i].1 {
+                point(*center, v);
+                point(*major, v);
+                v.push(self.entity_dof(i));
+            }
+        };
         match c {
             Constraint::Coincident { a, b } | Constraint::Distance { a, b, .. } => {
                 point(*a, &mut v);
@@ -446,6 +596,64 @@ impl Sketch {
                 circle(*b, &mut v);
             }
             Constraint::Fix { p, .. } => point(*p, &mut v),
+            Constraint::Parallel { a, b }
+            | Constraint::Perpendicular { a, b }
+            | Constraint::EqualLength { a, b } => {
+                anyline(*a, &mut v);
+                anyline(*b, &mut v);
+            }
+            Constraint::EqualCircles { a, b } => {
+                circle(*a, &mut v);
+                circle(*b, &mut v);
+            }
+            Constraint::EqualArcs { a, b } => {
+                arc(*a, &mut v);
+                arc(*b, &mut v);
+            }
+            Constraint::EqualCircleArc {
+                circle: ci,
+                arc: ai,
+            } => {
+                circle(*ci, &mut v);
+                arc(*ai, &mut v);
+            }
+            Constraint::EqualArcCircle {
+                arc: ai,
+                circle: ci,
+            } => {
+                arc(*ai, &mut v);
+                circle(*ci, &mut v);
+            }
+            Constraint::Concentric { a, b } => {
+                center(*a, &mut v);
+                center(*b, &mut v);
+            }
+            Constraint::OnLine { p, line: li } => {
+                anyline(*li, &mut v);
+                point(*p, &mut v);
+            }
+            Constraint::OnCircle { p, circle: ci } => {
+                circle(*ci, &mut v);
+                point(*p, &mut v);
+            }
+            Constraint::OnArc { p, arc: ai } => {
+                arc(*ai, &mut v);
+                point(*p, &mut v);
+            }
+            Constraint::OnEllipse { p, ellipse: eii } => {
+                ellipse(*eii, &mut v);
+                point(*p, &mut v);
+            }
+            Constraint::Symmetric { a, b, axis } => {
+                point(*a, &mut v);
+                point(*b, &mut v);
+                anyline(*axis, &mut v);
+            }
+            Constraint::EqualSpacing { a, b, c } => {
+                point(*a, &mut v);
+                point(*b, &mut v);
+                point(*c, &mut v);
+            }
         }
         v
     }
@@ -453,7 +661,11 @@ impl Sketch {
     /// Equation count of a constraint (rows it contributes to the Jacobian).
     pub fn term_equations(c: &Constraint) -> usize {
         match c {
-            Constraint::Coincident { .. } | Constraint::Fix { .. } => 2,
+            Constraint::Coincident { .. }
+            | Constraint::Fix { .. }
+            | Constraint::Concentric { .. }
+            | Constraint::Symmetric { .. }
+            | Constraint::EqualSpacing { .. } => 2,
             _ => 1,
         }
     }
