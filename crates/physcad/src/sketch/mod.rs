@@ -15,6 +15,7 @@
 //! radians in the API (the .pcm file writes degrees).
 
 pub mod loops;
+pub mod ops;
 pub mod solver;
 
 use std::fmt;

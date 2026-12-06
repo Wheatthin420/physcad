@@ -1144,6 +1144,150 @@ pub fn canonical_pcm(m: &Model) -> Result<String, String> {
     Ok(out)
 }
 
+/// M9: canonical inline re-emission of ONE sketch (values inlined,
+/// every entity and constraint statement emitted). Used by the
+/// `physcad sketch` op verbs' `--out`. `rect()` sugar re-emits as its
+/// underlying polygon + corner points, so the geometry round-trips
+/// losslessly even though the emitted form is more primitive.
+/// Internal '$'-helpers (ops-generated) become legal identifiers by
+/// mapping '$' -> '_' (collision-resolved with 'x' suffixes): the
+/// flattened file re-parses to the same graph; names may differ.
+pub fn sketch_pcm(sk: &Sketch) -> String {
+    // sanitized display names, one per entity index, '$'-free and unique:
+    // user-chosen names pass through; internal helpers get '$' -> '_' and
+    // an 'xN' suffix only when that would collide with someone else's name
+    let mut names: Vec<String> = Vec::with_capacity(sk.entities.len());
+    for (k, (n, _)) in sk.entities.iter().enumerate() {
+        if !n.contains('$') {
+            names.push(n.clone());
+            continue;
+        }
+        let base = n.replace('$', "_");
+        let mut j = 0usize;
+        let cand = loop {
+            j += 1;
+            let c = if j == 1 {
+                base.clone()
+            } else {
+                format!("{base}x{j}")
+            };
+            let clash = sk
+                .entities
+                .iter()
+                .enumerate()
+                .any(|(i, (m, _))| i != k && *m == c)
+                || names.contains(&c);
+            if !clash {
+                break c;
+            }
+        };
+        names.push(cand);
+    }
+    let en = |i: usize| names[i].as_str();
+    let mut out = format!("{} = newsketch()\n", sk.name);
+    // points before curves: curves reference point entities and the parser
+    // requires declare-above; ops append helper points AFTER the curves they
+    // feed, so emission order must be re-stabilised, not vec order
+    let mut order: Vec<usize> = (0..sk.entities.len())
+        .filter(|&k| matches!(sk.entities[k].1, Entity::Point { .. }))
+        .chain(
+            (0..sk.entities.len()).filter(|&k| !matches!(sk.entities[k].1, Entity::Point { .. })),
+        )
+        .collect();
+    order.dedup();
+    for k in order {
+        let e = &sk.entities[k].1;
+        let call = match e {
+            Entity::Point { x, y } => format!("point({}, {}, {})", sk.name, x, y),
+            Entity::Line { a, b } => format!("line({}, {}, {})", sk.name, en(*a), en(*b)),
+            Entity::Circle { center, radius } => {
+                format!("circle({}, {}, {})", sk.name, en(*center), radius)
+            }
+            Entity::Arc { center, start, end } => format!(
+                "arc({}, {}, {}, {})",
+                sk.name,
+                en(*center),
+                en(*start),
+                en(*end)
+            ),
+            Entity::Ellipse {
+                center,
+                major,
+                semi_minor,
+            } => format!(
+                "ellipse({}, {}, {}, {})",
+                sk.name,
+                en(*center),
+                en(*major),
+                semi_minor
+            ),
+            Entity::Spline { pts } => format!(
+                "spline({}, {})",
+                sk.name,
+                pts.iter().map(|&i| en(i)).collect::<Vec<_>>().join(", ")
+            ),
+            Entity::Polygon { pts } => format!(
+                "polygon({}, {})",
+                sk.name,
+                pts.iter().map(|&i| en(i)).collect::<Vec<_>>().join(", ")
+            ),
+            Entity::Construction { a, b } => format!("cline({}, {}, {})", sk.name, en(*a), en(*b)),
+        };
+        out.push_str(&format!("{} = {call}\n", names[k]));
+    }
+    for nc in &sk.constraints {
+        let k = &nc.kind;
+        let call = match k {
+            Constraint::Coincident { a, b } => format!("coincident({}, {})", en(*a), en(*b)),
+            Constraint::Distance { a, b, value } => {
+                format!("distance({}, {}, {})", en(*a), en(*b), value)
+            }
+            Constraint::Angle { a, b, radians } => {
+                format!("angle({}, {}, {})", en(*a), en(*b), radians.to_degrees())
+            }
+            Constraint::Horizontal { l } => format!("horizontal({})", en(*l)),
+            Constraint::Vertical { l } => format!("vertical({})", en(*l)),
+            Constraint::Radius { c, value } => format!("radius({}, {})", en(*c), value),
+            Constraint::TangentLineCircle { line, circle } => {
+                format!("tangent({}, {})", en(*line), en(*circle))
+            }
+            Constraint::TangentLineArc { line, arc } => {
+                format!("tangent({}, {})", en(*line), en(*arc))
+            }
+            Constraint::TangentCircles { a, b } => format!("tangent({}, {})", en(*a), en(*b)),
+            Constraint::Fix { p, x, y } => format!("fix({}, {}, {})", en(*p), x, y),
+            Constraint::Parallel { a, b } => format!("parallel({}, {})", en(*a), en(*b)),
+            Constraint::Perpendicular { a, b } => {
+                format!("perpendicular({}, {})", en(*a), en(*b))
+            }
+            Constraint::EqualLength { a, b } => format!("equal({}, {})", en(*a), en(*b)),
+            Constraint::EqualCircles { a, b } => format!("equal({}, {})", en(*a), en(*b)),
+            Constraint::EqualArcs { a, b } => format!("equal({}, {})", en(*a), en(*b)),
+            Constraint::EqualCircleArc { circle, arc } => {
+                format!("equal({}, {})", en(*circle), en(*arc))
+            }
+            Constraint::EqualArcCircle { arc, circle } => {
+                format!("equal({}, {})", en(*arc), en(*circle))
+            }
+            Constraint::Concentric { a, b } => format!("concentric({}, {})", en(*a), en(*b)),
+            Constraint::OnLine { p, line } => format!("oncurve({}, {})", en(*p), en(*line)),
+            Constraint::OnCircle { p, circle } => format!("oncurve({}, {})", en(*p), en(*circle)),
+            Constraint::OnArc { p, arc } => format!("oncurve({}, {})", en(*p), en(*arc)),
+            Constraint::OnEllipse { p, ellipse } => {
+                format!("oncurve({}, {})", en(*p), en(*ellipse))
+            }
+            Constraint::Symmetric { a, b, axis } => {
+                format!("symmetric({}, {}, {})", en(*a), en(*b), en(*axis))
+            }
+            Constraint::EqualSpacing { a, b, c } => {
+                format!("equal_spacing({}, {}, {})", en(*a), en(*b), en(*c))
+            }
+        };
+        out.push_str(&format!("{} = {call}\n", nc.name));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -539,3 +539,324 @@ fn entity_add_guards_reject_bad_operands_without_panic() {
         .unwrap_err();
     assert!(e.0.contains("must be a point"), "{e}");
 }
+
+// ----------------------------------------------------- M9-C: sketch edit ops
+
+use physcad::model;
+use physcad::sketch::Constraint;
+use physcad::sketch::ops::{self, EndAt};
+
+fn ap(sk: &mut Sketch, name: &str, xy: [f64; 2]) -> usize {
+    sk.add_entity(name, Entity::Point { x: xy[0], y: xy[1] })
+        .expect("point add")
+}
+
+fn endpoints(sk: &Sketch, line: &str) -> ([f64; 2], [f64; 2]) {
+    let i = sk.entity_index(line).expect("entity exists");
+    match sk.entities[i].1 {
+        Entity::Line { a, b } | Entity::Construction { a, b } => (sk.point(a), sk.point(b)),
+        Entity::Arc { center, start, end } => {
+            let _ = center;
+            (sk.point(start), sk.point(end))
+        }
+        _ => panic!("{line} has no endpoints"),
+    }
+}
+
+#[test]
+fn gate_ops_trim_split_reports_touched() {
+    let mut sk = Sketch::new("ops");
+    let p0 = ap(&mut sk, "p0", [0.0, 0.0]);
+    let p1 = ap(&mut sk, "p1", [10.0, 0.0]);
+    sk.add_entity("l", Entity::Line { a: p0, b: p1 }).unwrap();
+    sk.add_constraint("h", Constraint::Horizontal { l: p0 + 2 })
+        .unwrap();
+    let ed = ops::trim(&sk, "l", 0.2, 0.7).expect("trim split");
+    // original keeps [0, t0]; a new entity l$t takes [t1, 1]
+    assert_eq!(endpoints(&ed.sketch, "l"), ([0.0, 0.0], [2.0, 0.0]));
+    assert_eq!(endpoints(&ed.sketch, "l$t"), ([7.0, 0.0], [10.0, 0.0]));
+    // the constraint object still names the surviving carrier
+    assert_eq!(ed.touched, vec!["h".to_string()]);
+    // interior arc split is refused, honest end trims accepted
+    let mut sk2 = Sketch::new("arc");
+    let c = ap(&mut sk2, "c", [0.0, 0.0]);
+    let s = ap(&mut sk2, "s", [5.0, 0.0]);
+    let e = ap(&mut sk2, "e", [0.0, 5.0]);
+    sk2.add_entity(
+        "q",
+        Entity::Arc {
+            center: c,
+            start: s,
+            end: e,
+        },
+    )
+    .unwrap();
+    assert!(
+        ops::trim(&sk2, "q", 0.25, 0.5).is_err(),
+        "mid-sweep split refused"
+    );
+    let ed2 = ops::trim(&sk2, "q", 0.0, 0.5).expect("arc end trim");
+    let r2 = std::f64::consts::FRAC_1_SQRT_2 * 5.0;
+    assert_eq!(
+        endpoints(&ed2.sketch, "q").0[0].total_cmp(&r2),
+        std::cmp::Ordering::Equal
+    );
+    let (sa, ea) = endpoints(&ed2.sketch, "q");
+    assert!(
+        (sa[0] - r2).abs() < 1e-12 && (sa[1] - r2).abs() < 1e-12,
+        "trim start at 45 deg: {sa:?}"
+    );
+    assert_eq!(ea, [0.0, 5.0]);
+    // degenerate guards
+    assert!(
+        ops::trim(&sk2, "q", 0.0, 1.0).is_err(),
+        "whole-entity trim refused"
+    );
+    assert!(
+        ops::trim(&sk2, "c", 0.0, 0.5).is_err(),
+        "trim on point refused"
+    );
+}
+
+#[test]
+fn gate_ops_extend_line_circle_and_errors() {
+    let mut sk = Sketch::new("ops");
+    let p0 = ap(&mut sk, "p0", [0.0, 0.0]);
+    let p1 = ap(&mut sk, "p1", [5.0, 0.0]);
+    sk.add_entity("l", Entity::Line { a: p0, b: p1 }).unwrap();
+    let q0 = ap(&mut sk, "q0", [10.0, -5.0]);
+    let q1 = ap(&mut sk, "q1", [10.0, 5.0]);
+    sk.add_entity("cl", Entity::Construction { a: q0, b: q1 })
+        .unwrap();
+    let cc = ap(&mut sk, "cc", [7.0, 0.0]);
+    sk.add_entity(
+        "ci",
+        Entity::Circle {
+            center: cc,
+            radius: 2.0,
+        },
+    )
+    .unwrap();
+    // line -> cline: grows to the carrier intersection beyond the end
+    let ed = ops::extend(&sk, "l", "cl", EndAt::End).expect("extend to cline");
+    assert_eq!(endpoints(&ed.sketch, "l"), ([0.0, 0.0], [10.0, 0.0]));
+    // line -> circle: first hit strictly beyond the end wins
+    let ed2 = ops::extend(&sk, "l", "ci", EndAt::End).expect("extend to circle");
+    assert_eq!(endpoints(&ed2.sketch, "l").1, [9.0, 0.0]);
+    // parallel carriers and no-reach are errors, never wrong geometry
+    let mut skp = sk.clone();
+    let m0 = ap(&mut skp, "m0", [0.0, 1.0]);
+    let m1 = ap(&mut skp, "m1", [0.0, 5.0]);
+    skp.add_entity("m", Entity::Line { a: m0, b: m1 }).unwrap();
+    let err = ops::extend(&skp, "m", "cl", EndAt::End).unwrap_err();
+    assert!(err.0.contains("parallel"), "{err:?}");
+    let mut skr = sk.clone();
+    let r0 = ap(&mut skr, "r0", [0.0, 0.0]);
+    let r1 = ap(&mut skr, "r1", [50.0, 0.0]);
+    skr.add_entity("r", Entity::Line { a: r0, b: r1 }).unwrap();
+    let err = ops::extend(&skr, "r", "cl", EndAt::End).unwrap_err();
+    assert!(err.0.contains("no carrier intersection"), "{err:?}");
+}
+
+#[test]
+fn gate_ops_offset_chain_miter_and_circle_arc() {
+    let mut sk = Sketch::new("ops");
+    let p0 = ap(&mut sk, "p0", [0.0, 0.0]);
+    let p1 = ap(&mut sk, "p1", [10.0, 0.0]);
+    let p2 = ap(&mut sk, "p2", [10.0, 10.0]);
+    sk.add_entity("l1", Entity::Line { a: p0, b: p1 }).unwrap();
+    sk.add_entity("l2", Entity::Line { a: p1, b: p2 }).unwrap();
+    let ed = ops::offset(&sk, &["l1", "l2"], 2.0).expect("offset chain");
+    // left-of-travel copy, mitered at the shared joint: (0,2)-(8,2)-(8,10)
+    assert_eq!(endpoints(&ed.sketch, "l1$o"), ([0.0, 2.0], [8.0, 2.0]));
+    assert_eq!(endpoints(&ed.sketch, "l2$o"), ([8.0, 2.0], [8.0, 10.0]));
+    // the miter corner is ONE merged point entity shared by both lines
+    let i1 = ed.sketch.entity_index("l1$o").unwrap();
+    let i2 = ed.sketch.entity_index("l2$o").unwrap();
+    let (l1a, l1b) = match ed.sketch.entities[i1].1 {
+        Entity::Line { a, b } => (a, b),
+        _ => unreachable!(),
+    };
+    let (l2a, l2b) = match ed.sketch.entities[i2].1 {
+        Entity::Line { a, b } => (a, b),
+        _ => unreachable!(),
+    };
+    assert_eq!(l1b, l2a, "miter point shared");
+    let _ = l1a;
+    let _ = l2b;
+    // circle: radius shift, center entity reused
+    let cc = ap(&mut sk, "cc", [0.0, 0.0]);
+    sk.add_entity(
+        "ci",
+        Entity::Circle {
+            center: cc,
+            radius: 5.0,
+        },
+    )
+    .unwrap();
+    let ed2 = ops::offset(&sk, &["ci"], 2.0).expect("offset circle");
+    let ic = ed2.sketch.entity_index("ci$o").unwrap();
+    match ed2.sketch.entities[ic].1 {
+        Entity::Circle { center, radius } => {
+            assert_eq!(center, cc, "center entity reused");
+            assert!((radius - 7.0).abs() < 1e-12, "radius {radius}");
+        }
+        _ => unreachable!(),
+    }
+    assert!(
+        ops::offset(&sk, &["ci"], -6.0)
+            .unwrap_err()
+            .0
+            .contains("collapses")
+    );
+    // lone arc: radius shift along the radial endpoints
+    let c = ap(&mut sk, "c", [0.0, 0.0]);
+    let s = ap(&mut sk, "s", [5.0, 0.0]);
+    let e = ap(&mut sk, "e", [0.0, 5.0]);
+    sk.add_entity(
+        "q",
+        Entity::Arc {
+            center: c,
+            start: s,
+            end: e,
+        },
+    )
+    .unwrap();
+    let ed3 = ops::offset(&sk, &["q"], 2.0).expect("offset arc");
+    let (qa, qb) = endpoints(&ed3.sketch, "q$o");
+    assert!((qa[0] - 7.0).abs() < 1e-12 && qa[1].abs() < 1e-12, "{qa:?}");
+    assert!(qb[0].abs() < 1e-12 && (qb[1] - 7.0).abs() < 1e-12, "{qb:?}");
+}
+
+#[test]
+fn gate_ops_fillet_right_corner() {
+    let mut sk = Sketch::new("ops");
+    let p0 = ap(&mut sk, "p0", [0.0, 0.0]);
+    let pc = ap(&mut sk, "pc", [10.0, 0.0]);
+    let p2 = ap(&mut sk, "p2", [10.0, 10.0]);
+    sk.add_entity("a", Entity::Line { a: p0, b: pc }).unwrap();
+    sk.add_entity("b", Entity::Line { a: pc, b: p2 }).unwrap();
+    let ed = ops::fillet(&sk, "a", "b", 2.0).expect("fillet");
+    // lines trimmed to the tangent points; arc inscribed at the corner.
+    // tan(pi/4) is not exactly 1, so tangent points carry ulp noise:
+    // tolerance 1e-9, not exact equality.
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9;
+    let (a0, a1) = endpoints(&ed.sketch, "a");
+    let (b0, b1) = endpoints(&ed.sketch, "b");
+    assert!(
+        near(a0, [0.0, 0.0]) && near(a1, [8.0, 0.0]),
+        "a: {a0:?} {a1:?}"
+    );
+    assert!(
+        near(b0, [10.0, 2.0]) && near(b1, [10.0, 10.0]),
+        "b: {b0:?} {b1:?}"
+    );
+    let fi = ed.sketch.entity_index("a$fillet").unwrap();
+    let (center, start, end) = match ed.sketch.entities[fi].1 {
+        Entity::Arc { center, start, end } => (center, start, end),
+        _ => unreachable!(),
+    };
+    let (c, s, e) = (
+        ed.sketch.point(center),
+        ed.sketch.point(start),
+        ed.sketch.point(end),
+    );
+    assert!(near(c, [8.0, 2.0]), "center {c:?}");
+    assert!(near(s, [8.0, 0.0]), "start {s:?}");
+    assert!(near(e, [10.0, 2.0]), "end {e:?}");
+    // CCW short way passes the wedge interior at 45 deg toward the corner
+    let a0 = (s[1] - c[1]).atan2(s[0] - c[0]);
+    let mut sweep = (e[1] - c[1]).atan2(e[0] - c[0]) - a0;
+    while sweep <= 0.0 {
+        sweep += std::f64::consts::TAU;
+    }
+    assert!(
+        (sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
+        "quarter sweep, got {sweep}"
+    );
+    let mid = a0 + sweep / 2.0;
+    let mx = c[0] + 2.0 * mid.cos();
+    let my = c[1] + 2.0 * mid.sin();
+    let k = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+    assert!(
+        (mx - (8.0 + k)).abs() < 1e-9 && (my - (2.0 - k)).abs() < 1e-9,
+        "arc mid ({mx}, {my})"
+    );
+    // errors: oversized radius, non-touching lines, non-line operand
+    let err = ops::fillet(&sk, "a", "b", 11.0).unwrap_err();
+    assert!(err.0.contains("needs tangent length"), "{err:?}");
+    let mut sk2 = sk.clone();
+    let d0 = ap(&mut sk2, "d0", [100.0, 0.0]);
+    let d1 = ap(&mut sk2, "d1", [110.0, 0.0]);
+    sk2.add_entity("d", Entity::Line { a: d0, b: d1 }).unwrap();
+    let err = ops::fillet(&sk2, "a", "d", 2.0).unwrap_err();
+    assert!(err.0.contains("share no endpoint"), "{err:?}");
+    let err = ops::fillet(&sk, "p0", "b", 2.0).unwrap_err();
+    assert!(err.0.contains("needs line entities"), "{err:?}");
+}
+
+#[test]
+fn gate_ops_emitter_roundtrip() {
+    // an ops-edited sketch re-emitted as .pcm re-parses to the same graph
+    let src = "s = newsketch()\np0 = point(s, 0, 0)\np1 = point(s, 10, 0)\np2 = point(s, 10, 10)\nl1 = line(s, p0, p1)\nl2 = line(s, p1, p2)\n";
+    let m0 = parse_model(src, "rt.pcm").expect("parse");
+    let sk0 = m0.sketches.first().unwrap().clone();
+    let ed = ops::fillet(&sk0, "l1", "l2", 2.0).expect("fillet");
+    let pcm = model::sketch_pcm(&ed.sketch);
+    let m1 = parse_model(&pcm, "rt2.pcm").expect("re-parse of emitted .pcm");
+    let sk1 = m1.sketches.first().unwrap();
+    assert_eq!(
+        sk1.entities.len(),
+        ed.sketch.entities.len(),
+        "entity count\n{pcm}"
+    );
+    assert_eq!(sk1.constraints.len(), ed.sketch.constraints.len());
+    // the emitted file re-stabilises declaration order (points first) and
+    // renames internal '$' helpers to '_' (documented on sketch_pcm), so
+    // equivalence is checked as coordinate multisets, not by index
+    let sig = |sk: &physcad::sketch::Sketch| -> Vec<(String, Vec<String>)> {
+        let mut v: Vec<(String, Vec<String>)> = Vec::new();
+        for (n, e) in &sk.entities {
+            let _ = n;
+            let coords: Vec<[f64; 2]> = match e.clone() {
+                Entity::Point { x, y } => vec![[x, y]],
+                Entity::Line { a, b } | Entity::Construction { a, b } => {
+                    vec![sk.point(a), sk.point(b)]
+                }
+                Entity::Circle { center, radius } => vec![sk.point(center), [radius, 0.0]],
+                Entity::Arc { center, start, end } => {
+                    vec![sk.point(center), sk.point(start), sk.point(end)]
+                }
+                Entity::Ellipse {
+                    center,
+                    major,
+                    semi_minor,
+                } => vec![sk.point(center), sk.point(major), [semi_minor, 0.0]],
+                Entity::Spline { pts } | Entity::Polygon { pts } => {
+                    pts.iter().map(|&i| sk.point(i)).collect()
+                }
+            };
+            v.push((
+                physcad::sketch::entity_kind(e).to_string(),
+                coords
+                    .iter()
+                    .map(|c| format!("{:.9} {:.9}", c[0], c[1]))
+                    .collect(),
+            ));
+        }
+        v.sort();
+        v
+    };
+    let sig_a = sig(&ed.sketch);
+    let sig_b = sig(sk1);
+    assert_eq!(sig_a, sig_b, "emitted graph differs: {pcm}");
+    // and the re-parsed sketch solves: the fillet arc kept its CCW
+    // short-way endpoint order through emit + re-parse
+    let (solved, rep) = solver::solve(sk1);
+    report_case("rt-reparse", &rep);
+    assert_eq!(rep.status, solver::SolveStatus::Solved, "{rep}");
+    let fi = solved
+        .entity_index("l1_fillet")
+        .expect("fillet arc survives as l1_fillet");
+    assert_eq!(physcad::sketch::entity_kind(&solved.entities[fi].1), "arc");
+}

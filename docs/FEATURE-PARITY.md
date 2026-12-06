@@ -7,14 +7,14 @@ source HTML `sha256 2b522ee496148bf93f421906ee808c7512ceca56d5d347791218702df849
 This ledger records only their **function names** — their prose, wording and UI layout
 are not copied into this repo. Feature behaviour is not protectable; their text and look are.
 
-## Score: 222 target functions — ours **DONE 9, PARTIAL 26, MISSING 187**
+## Score: 222 target functions — ours **DONE 9, PARTIAL 27, MISSING 186**
 
 33 rows are gated on a curved-surface (B-rep) kernel, flagged **K**.
 
 | Section | target | done | partial | missing |
 |---|---|---|---|---|
 | Modeling | 36 | 1 | 6 | 29 |
-| Sketch | 18 | 2 | 5 | 11 |
+| Sketch | 18 | 2 | 6 | 10 |
 | 3D Sketch (Labs) | 5 | 0 | 0 | 5 |
 | Assemblies and joints | 16 | 0 | 0 | 16 |
 | Sheet metal | 9 | 0 | 0 | 9 |
@@ -111,7 +111,7 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Point | DONE |  | Entity::Point first-class |
 | Text | MISSING |  | - |
 | Image | MISSING |  | - |
-| Editing | MISSING |  | - |
+| Editing | PARTIAL |  | M9: trim/extend/offset/fillet-at-sketch as graph-edit ops (sketch::ops: carriers preserved, mitered line chains, tangent-point corner arcs, touched-constraint report) + `physcad sketch` CLI verbs with `--out` re-emission (m9_gates gate_ops_*); interactive in-canvas editing is a later GUI rung |
 | Mirror and patterns | MISSING |  | - |
 | Project | MISSING |  | - |
 | Project Silhouette | MISSING |  | - |

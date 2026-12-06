@@ -57,6 +57,19 @@ form: every id pinned (`name@K`), values inlined, `!` markers preserved.
 Sketch-bearing files are REFUSED by canonical re-emission (M8 limit) rather
 than silently losing their sketches.
 
+M9 sketch edit ops live in the engine (`sketch::ops`) + CLI:
+`physcad sketch MODEL.pcm SKETCH [--trim NAME:T0:T1]
+[--extend NAME:TARGET:start|end] [--offset L1+L2+..:DIST]
+[--fillet LA:LB:R] [--out EDITED.pcm]`. The sketch must fully solve first;
+ops then apply in flag order as graph edits (carriers preserved, generated
+helpers named `base$tag` — `$` is not a legal .pcm identifier char, so they
+can never collide with user names). Constraints naming an edited entity are
+kept and reported as *touched* for review, never silently trusted. `--out`
+re-emits ONE sketch standalone: values inlined, points declared before the
+curves that use them, internal `$`-helpers renamed `$`->`_` so the emitted
+file re-parses (geometry round-trips; helper names may differ). Verified in
+tests/m9_gates.rs (gate_ops_*).
+
 Determinism contract: same file + same binary => bit-identical volume,
 mesh and STL bytes (single-threaded manifold, fixed STL header, no
 timestamps). Verified in tests/m3_gates.rs and cross-process in

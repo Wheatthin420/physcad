@@ -15,9 +15,143 @@ fn usage() -> ! {
          physcad edit MODEL.pcm [--suppress NAME] [--unsuppress NAME]\n\
          \x20            [--move NAME POS] [--pushpull FACE_KEY DELTA_MM] [--out OUT.pcm]\n\
          \x20 M8: suppress/reorder/push-pull on the feature timeline;\n\
-         \x20 FACE_KEY is a build readout name, e.g. F2:wall:cyl"
+         \x20 FACE_KEY is a build readout name, e.g. F2:wall:cyl\n\
+         \n\
+         physcad sketch MODEL.pcm SKETCH [--trim NAME:T0:T1]\n\
+         \x20               [--extend NAME:TARGET:start|end] [--offset L1+L2+..:DIST]\n\
+         \x20               [--fillet LA:LB:R] [--out EDITED.pcm]\n\
+         \x20 M9: sketch edit ops (solved first, ops applied in flag order;\n\
+         \x20 --out writes the edited sketch as inline .pcm statements)"
     );
     std::process::exit(2);
+}
+
+/// M9: the sketch verb — solve the named sketch, apply graph-edit ops
+/// in flag order, print the entity readout, optionally write the edited
+/// sketch as inline .pcm (`model::sketch_pcm`).
+fn sketch_main(args: Vec<String>) -> Result<(), String> {
+    let mut it = args.into_iter();
+    let Some(file) = it.next() else { usage() };
+    let Some(sketch_name) = it.next() else {
+        return Err("physcad sketch needs MODEL.pcm and SKETCH names".into());
+    };
+    enum Op {
+        Trim(String, f64, f64),
+        Extend(String, String, physcad::sketch::ops::EndAt),
+        Offset(Vec<String>, f64),
+        Fillet(String, String, f64),
+    }
+    let mut ops: Vec<Op> = Vec::new();
+    let mut out: Option<PathBuf> = None;
+    let triple = |a: &str, spec: &str, n: usize| -> Result<Vec<String>, String> {
+        let parts: Vec<String> = spec.split(':').map(|s| s.to_string()).collect();
+        if parts.len() != n {
+            return Err(format!(
+                "{a} needs {n} colon-separated fields, got {spec:?}"
+            ));
+        }
+        Ok(parts)
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--trim" => {
+                let p = triple(&a, &it.next().ok_or("--trim needs NAME:T0:T1")?, 3)?;
+                ops.push(Op::Trim(
+                    p[0].clone(),
+                    p[1].parse().map_err(|_| "trim t0 must be a number")?,
+                    p[2].parse().map_err(|_| "trim t1 must be a number")?,
+                ));
+            }
+            "--extend" => {
+                let p = triple(&a, &it.next().ok_or("--extend needs NAME:TARGET:END")?, 3)?;
+                let at = match p[2].as_str() {
+                    "start" => physcad::sketch::ops::EndAt::Start,
+                    "end" => physcad::sketch::ops::EndAt::End,
+                    other => return Err(format!("extend end must be start|end, got {other:?}")),
+                };
+                ops.push(Op::Extend(p[0].clone(), p[1].clone(), at));
+            }
+            "--offset" => {
+                let spec = it.next().ok_or("--offset needs NAMES:DIST")?;
+                let (names, d) = spec.rsplit_once(':').ok_or("--offset NAMES:DIST")?;
+                ops.push(Op::Offset(
+                    names.split('+').map(|s| s.to_string()).collect(),
+                    d.parse().map_err(|_| "offset distance must be a number")?,
+                ));
+            }
+            "--fillet" => {
+                let p = triple(&a, &it.next().ok_or("--fillet needs LA:LB:R")?, 3)?;
+                ops.push(Op::Fillet(
+                    p[0].clone(),
+                    p[1].clone(),
+                    p[2].parse().map_err(|_| "fillet radius must be a number")?,
+                ));
+            }
+            "--out" => {
+                let Some(p) = it.next() else {
+                    return Err("--out requires a path".into());
+                };
+                out = Some(PathBuf::from(p));
+            }
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+
+    let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    let m = model::parse_model(&src, &file).map_err(|e| e.to_string())?;
+    let sk = m
+        .sketches
+        .iter()
+        .find(|s| s.name == sketch_name)
+        .ok_or_else(|| format!("model has no sketch {sketch_name:?}"))?
+        .clone();
+    let (mut sk, rep) = physcad::sketch::solver::solve(&sk);
+    if rep.status != physcad::sketch::solver::SolveStatus::Solved {
+        return Err(format!(
+            "sketch {sketch_name} must solve before editing: {rep}"
+        ));
+    }
+    println!("sketch:       {sketch_name} (solved: {rep})");
+    for op in ops {
+        let ed = match op {
+            Op::Trim(name, t0, t1) => {
+                physcad::sketch::ops::trim(&sk, &name, t0, t1).map_err(|e| e.to_string())?
+            }
+            Op::Extend(name, target, at) => {
+                physcad::sketch::ops::extend(&sk, &name, &target, at).map_err(|e| e.to_string())?
+            }
+            Op::Offset(names, d) => {
+                let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+                physcad::sketch::ops::offset(&sk, &refs, d).map_err(|e| e.to_string())?
+            }
+            Op::Fillet(a, b, r) => {
+                physcad::sketch::ops::fillet(&sk, &a, &b, r).map_err(|e| e.to_string())?
+            }
+        };
+        sk = ed.sketch;
+        if !ed.touched.is_empty() {
+            println!(
+                "  touched constraints (kept, review before re-solving): {}",
+                ed.touched.join(", ")
+            );
+        }
+    }
+    println!("entities:     {}", sk.entities.len());
+    for (i, (n, e)) in sk.entities.iter().enumerate() {
+        if matches!(e, physcad::sketch::Entity::Point { .. }) {
+            let p = sk.point(i);
+            println!("  {n:<16} point ({:.4}, {:.4})", p[0], p[1]);
+        } else {
+            println!("  {n:<16} {}", physcad::sketch::entity_kind(e));
+        }
+    }
+    println!("constraints:  {}", sk.constraints.len());
+    if let Some(path) = out {
+        let pcm = model::sketch_pcm(&sk);
+        std::fs::write(&path, &pcm).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        println!("out:          {}", path.display());
+    }
+    Ok(())
 }
 
 /// M8: the edit verb — apply timeline ops in order, print the edited
@@ -130,6 +264,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let Some(verb) = it.next() else { usage() };
     if verb == "edit" {
         return edit_main(it.collect());
+    }
+    if verb == "sketch" {
+        return sketch_main(it.collect());
     }
     if verb != "build" {
         usage();
