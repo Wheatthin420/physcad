@@ -284,24 +284,47 @@ byte-identically (pinned by `m11_gates::gate_old_files_still_parse_and_reemit_id
     lb1  = component(lug_body, 15, 10, 0)     # same body, second placement
     spin = caxis(0, 0, -50, 0, 0, 50)
     lb3  = rotcomponent(lug_body, spin, 90, 40, 10, 0)  # rotate, then translate
+    brk  = placed(lug_body, 30, 20, 0, 25, 0, -20) # M11b full rigid pose:
+                                                   # rotate about world origin
+                                                   # by rotation vector
+                                                   # (rx,ry,rz deg), translate
     asm  = assembly(pa, lb1, lb3)             # root: exact union of parts
-    jfix = fixed(lb1, pa)                     # joint pinned as DATA (no solver)
+    jfix = fixed(lb1, pa)                     # M11b: solver copies lb1's
+                                              # placement transform onto pa
     jax  = coincident_axis(spin, spin)        # both operands must be caxis
+    jm   = coincident_axis(axg, spin, brk)    # M11b 3-operand form: brk is
+                                              # the solved mover; AXIS_B
+                                              # (2nd) rides in the mover's
+                                              # body-local space
 
 Rules:
 - `component(BODY, X, Y, Z)`: BODY is any solid feature — a feature-tree
   body, a pattern, or even another `assembly` (sub-assembly nesting).
 - `rotcomponent(BODY, AXIS, DEG, X, Y, Z)`: rotate about a named
   `caxis` first, then translate (contract order).
-- `assembly(C1, C2, ...)`: parts must be component/rotcomponent nodes,
-  defined above (dependency order like any operand). The assembly solid
-  is the exact kernel union — designed overlaps union exactly, never
-  sum (the M10 lattice law at assembly level).
+- `placed(BODY, X, Y, Z, RX, RY, RZ)`: M11b. Rotate about the world
+  origin by the rotation vector (RX, RY, RZ in degrees — direction =
+  axis, norm = angle), then translate. Same contract order as
+  `rotcomponent`. This is the 6-DOF form a joint solve writes back;
+  `assembly()` accepts it as a part like any placement node.
+- `assembly(C1, C2, ...)`: parts must be component/rotcomponent/placed
+  nodes, defined above (dependency order like any operand). The
+  assembly solid is the exact kernel union — designed overlaps union
+  exactly, never sum (the M10 lattice law at assembly level).
 - `fixed(A, B)` / `coincident_axis(AA, AB)`: M11 seam. Joints are
   reference-only features like construction geometry: identity, pins,
   suppression guards — but never the root, never a boolean operand,
-  never evaluated. No solver math runs on them (that stays M11b; we
-  never half-solve). `coincident_axis` operands must name `caxis` nodes.
+  never evaluated. M11b added the SOLVER (`physcad solve MODEL.pcm
+  [--out SOLVED.pcm]`): `fixed(A, B)` is a zero-solver exact copy of
+  A's placement transform onto B (bit-identical parameters; processed
+  in feature-id order, so chains propagate solved poses);
+  `coincident_axis(AX, AY, COMP)` runs the shared sketch LM core on
+  COMP's (x, y, z, rx, ry, rz) with axis-line coincidence residuals.
+  Under-constrained systems (a lone axis joint: rank 4 of 6) report
+  their DOF and WARN, with a deterministic canonical fill — never a
+  silent arbitrary pick; contradictory systems report UNSOLVED and are
+  never written back (no half-solve, ever). The 2-operand
+  coincident_axis form has no mover to solve and is carried as data.
 
 Readouts (see `physcad bom` / `physcad interference`):
 - component keys are `A{feature id}` — deterministic like face keys

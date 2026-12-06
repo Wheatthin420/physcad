@@ -210,5 +210,16 @@ tolerance and unrotated pairs at the bits.
 Joints (`fixed`, `coincident_axis`) are reference-only features like
 construction geometry: ids, `@K` pins, renames, suppression guards —
 but they mint no faces, are never roots, and are never evaluated.
-The joint SOLVER is deliberately unbuilt (M11b); the seam is pinned as
-data so nothing downstream has to guess what a joint meant.
+M11b runs the place-from-joint solver on them (`joint.rs`, CLI
+`physcad solve`): `fixed(A,B)` copies A's placement node parameters
+BIT-EXACTLY onto B (zero-solver path, chains in feature-id order), and
+`coincident_axis(AX,AY,COMP)` LM-solves COMP's 6-DOF pose on the shared
+sketch-solver core. Solve rewrites the PLACEMENT node in place
+(`component`/`rotcomponent` become `placed`): the node's id, name and
+body reference survive, so component keys `A{id}` and every face key
+are untouched by a solve — face naming answers to the declaring
+feature exactly as before (FM-2 unchanged). A solver that does not
+converge is reported UNSOLVED and its placement is NOT written back
+(no half-solve); an unsolvable shape (2-operand `coincident_axis`
+without a mover) is CARRIED as data with the reason named. The joint
+readout `[data seam, no solver yet]` became `[solver: physcad solve]`.
