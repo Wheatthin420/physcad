@@ -26,6 +26,8 @@ pub const M10_MODEL_SRC: &str = include_str!("../../../examples/m10-pattern.pcm"
 pub const M10_MODEL_NAME: &str = "examples/m10-pattern.pcm";
 pub const M11_MODEL_SRC: &str = include_str!("../../../examples/m11-assembly.pcm");
 pub const M11_MODEL_NAME: &str = "examples/m11-assembly.pcm";
+pub const M11B_MODEL_SRC: &str = include_str!("../../../examples/m11b-solved.pcm");
+pub const M11B_MODEL_NAME: &str = "examples/m11b-solved.pcm";
 
 #[derive(Clone, Debug)]
 pub struct SceneItem {
@@ -489,6 +491,111 @@ pub fn m11_capture_scene() -> Result<(Vec<SceneItem>, physcad::csg::Solid), Stri
         ),
     });
     Ok((items, ev.root))
+}
+
+/// M11b render gate scene: BEFORE (loose, as-written) vs AFTER
+/// (place-from-joint solved) side by side, off ONE example file. The
+/// left group draws the model as written — steel plate A3 + copper
+/// post A4 at its ~32 deg tilted pose; the right group draws the
+/// SOLVED model — blue plate + green post, post upright with its
+/// local axis exactly on the ground axis line (x=38, z=0), base
+/// cleared 2 mm from the plate edge (kernel AND exactly 0.0). The
+/// joint itself is text-side (solve readout + pinned WARN line); the
+/// pixels prove the pose moved where the joint math says it moved.
+pub fn m11b_capture_scene()
+-> Result<(Vec<SceneItem>, physcad::csg::Solid, physcad::csg::Solid), String> {
+    use physcad::timeline::FeatureId;
+    let before_model = parse_model(M11B_MODEL_SRC, M11B_MODEL_NAME).map_err(|e| e.to_string())?;
+    let mut after_model = before_model.clone();
+    let js = physcad::joint::solve_joints(&mut after_model)?;
+    if !js.all_solved {
+        return Err("m11b demo must solve cleanly".into());
+    }
+    let evb = physcad::csg::evaluate_dag_with(&before_model.graph, &before_model.sketches)
+        .map_err(|e| e.0.to_string())?;
+    let eva = physcad::csg::evaluate_dag_with(&after_model.graph, &after_model.sketches)
+        .map_err(|e| e.0.to_string())?;
+
+    // shared fit: max span of EITHER assembly maps to 4.2 scene units;
+    // groups centered at x = -2.75 and +2.75, bottoms on the ground.
+    let bbox = |s: &physcad::csg::Solid| -> ([f32; 3], [f32; 3]) {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &s.mesh.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        (lo, hi)
+    };
+    let (blo, bhi) = bbox(&evb.root);
+    let (alo, ahi) = bbox(&eva.root);
+    let span = (bhi[0] - blo[0])
+        .max(bhi[1] - blo[1])
+        .max(bhi[2] - blo[2])
+        .max(ahi[0] - alo[0])
+        .max(ahi[1] - alo[1])
+        .max(ahi[2] - alo[2])
+        .max(1e-6);
+    let scale = 4.2 / span;
+    let group_t = |lo: [f32; 3], hi: [f32; 3], side: f32| -> Vec3 {
+        Vec3::new(
+            -(lo[0] + hi[0]) * 0.5 * scale + side,
+            -lo[1] * scale,
+            -(lo[2] + hi[2]) * 0.5 * scale,
+        )
+    };
+    let tb = group_t(blo, bhi, -2.75);
+    let ta = group_t(alo, ahi, 2.75);
+    let item = |ev: &physcad::csg::Evaluated,
+                graph: &physcad::timeline::Timeline,
+                id: FeatureId,
+                color: [f32; 3],
+                t: Vec3|
+     -> Result<SceneItem, String> {
+        let m = ev
+            .solids
+            .get(&id)
+            .ok_or_else(|| format!("component {id} not evaluated"))?;
+        let s = physcad::csg::solid_from_manifold(m);
+        Ok(SceneItem {
+            name: graph
+                .feature(id)
+                .map(|f| f.name.clone())
+                .unwrap_or_default(),
+            mesh: s.mesh,
+            translation: t,
+            scale,
+            color,
+            info: format!("A{} V {:.3} mm^3", id.0, s.volume_mm3),
+        })
+    };
+    let steel = [0.52, 0.55, 0.60];
+    let items = vec![
+        item(&evb, &before_model.graph, FeatureId(3), steel, tb)?, // before: plate (steel)
+        item(
+            &evb,
+            &before_model.graph,
+            FeatureId(4),
+            [0.80, 0.52, 0.25],
+            tb,
+        )?, // before: loose post (copper)
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(3),
+            [0.30, 0.45, 0.80],
+            ta,
+        )?, // after: plate (blue)
+        item(
+            &eva,
+            &after_model.graph,
+            FeatureId(4),
+            [0.25, 0.70, 0.35],
+            ta,
+        )?, // after: solved post (green)
+    ];
+    Ok((items, evb.root, eva.root))
 }
 
 /// Rotate a model-space solid (sketch plane XY, thickness +z) into the
