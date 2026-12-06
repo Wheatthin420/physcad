@@ -990,61 +990,11 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 }
                 vec![ArgKind::Node; args.len()]
             }
-            "fixed" => {
-                if args.len() != 2 {
-                    return Err(err(
-                        lineno,
-                        1,
-                        format!("fixed() takes 2 nodes, got {}", args.len()),
-                    ));
-                }
-                vec![ArgKind::Node; 2]
-            }
-            "coincident_axis" => {
-                if !(2..=3).contains(&args.len()) {
-                    return Err(err(
-                        lineno,
-                        1,
-                        format!(
-                            "coincident_axis() takes (AXIS_A, AXIS_B) or (AXIS_A, AXIS_B, COMPONENT), got {}",
-                            args.len()
-                        ),
-                    ));
-                }
-                vec![ArgKind::Node; args.len()]
-            }
-            // M11c: three more mate kinds on the same joint data seam.
-            "coincident_plane" => {
-                if !(2..=4).contains(&args.len()) {
-                    return Err(err(
-                        lineno,
-                        1,
-                        format!(
-                            "coincident_plane() takes (PLA, PLB), (PLA, PLB, COMPONENT) or (PLA, PLB, COMPONENT, OFFSET_MM), got {}",
-                            args.len()
-                        ),
-                    ));
-                }
-                let mut sig = vec![ArgKind::Node; args.len().min(3)];
-                if args.len() == 4 {
-                    sig.push(ArgKind::Num);
-                }
-                sig
-            }
-            "distance" | "distance_axial" => {
-                // (only the 4-arg `distance` reaches this path — the
-                // 3-arg sketch constraint dispatched earlier)
-                if args.len() != 4 {
-                    return Err(err(
-                        lineno,
-                        1,
-                        format!(
-                            "{call}() takes (ANCHOR_A, ANCHOR_B, COMPONENT, MM), got {}",
-                            args.len()
-                        ),
-                    ));
-                }
-                vec![ArgKind::Node, ArgKind::Node, ArgKind::Node, ArgKind::Num]
+            // M11/M11c joint calls: the arity signature lives in ONE
+            // function the M12c joint-creation UI also runs (shared
+            // grammar guard — the refusal strings cannot drift).
+            "fixed" | "coincident_axis" | "coincident_plane" | "distance" | "distance_axial" => {
+                joint_arg_sig(&call, args.len()).map_err(|m| err(lineno, 1, m))?
             }
             "extrude" => match args.len() {
                 2 => vec![ArgKind::Sketch, ArgKind::Num],
@@ -1529,166 +1479,13 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 }
                 GeoNode::Assembly { parts: ops.clone() }
             }
-            "fixed" => {
-                for (k, pid) in ops.iter().enumerate() {
-                    match graph.feature(*pid).map(|f| f.op.is_solid_operand()) {
-                        Some(true) => {}
-                        _ => {
-                            return Err(err(
-                                lineno,
-                                1,
-                                format!(
-                                    "fixed(): operand {} ({:?}) must be a solid or assembly feature",
-                                    k + 1,
-                                    names[k]
-                                ),
-                            ));
-                        }
-                    }
-                }
-                GeoNode::Joint {
-                    kind: crate::timeline::JointKind::Fixed,
-                    a: ops[0],
-                    b: ops[1],
-                    comp: None,
-                    d: 0.0,
-                }
-            }
-            "coincident_axis" => {
-                for (k, pid) in ops.iter().enumerate().take(2) {
-                    if !matches!(
-                        graph.feature(*pid).map(|f| &f.op),
-                        Some(GeoNode::CAxis { .. })
-                    ) {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "coincident_axis(): operand {} ({:?}) must name a caxis node",
-                                k + 1,
-                                names[k]
-                            ),
-                        ));
-                    }
-                }
-                let comp = if ops.len() == 3 {
-                    // M11b: the mover operand must be a placement node
-                    if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "coincident_axis(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
-                                names[2]
-                            ),
-                        ));
-                    }
-                    Some(ops[2])
-                } else {
-                    None
-                };
-                GeoNode::Joint {
-                    kind: crate::timeline::JointKind::CoincidentAxis,
-                    a: ops[0],
-                    b: ops[1],
-                    comp,
-                    d: 0.0,
-                }
-            }
-            // M11c: coincident_plane / distance / distance_axial.
-            // Parse-time operand kinds, same discipline as above:
-            // coincident_plane answers to cplane nodes (its semantics
-            // are flip-aware ORIENTED planes, see joint.rs), the two
-            // distance kinds to caxis anchors.
-            "coincident_plane" => {
-                for (k, pid) in ops.iter().enumerate().take(2) {
-                    if !matches!(
-                        graph.feature(*pid).map(|f| &f.op),
-                        Some(GeoNode::CPlane { .. })
-                    ) {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "coincident_plane(): operand {} ({:?}) must name a cplane node",
-                                k + 1,
-                                names[k]
-                            ),
-                        ));
-                    }
-                }
-                let comp = if ops.len() >= 3 {
-                    if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "coincident_plane(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
-                                names[2]
-                            ),
-                        ));
-                    }
-                    Some(ops[2])
-                } else {
-                    None
-                };
-                GeoNode::Joint {
-                    kind: crate::timeline::JointKind::CoincidentPlane,
-                    a: ops[0],
-                    b: ops[1],
-                    comp,
-                    d: if ops.len() == 4 { vals[3] } else { 0.0 },
-                }
-            }
-            "distance" | "distance_axial" => {
-                for (k, pid) in ops.iter().enumerate().take(2) {
-                    if !matches!(
-                        graph.feature(*pid).map(|f| &f.op),
-                        Some(GeoNode::CAxis { .. })
-                    ) {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "{call}(): operand {} ({:?}) must name a caxis node (its first pinned point is the anchor)",
-                                k + 1,
-                                names[k]
-                            ),
-                        ));
-                    }
-                }
-                if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
-                    return Err(err(
-                        lineno,
-                        1,
-                        format!(
-                            "{call}(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
-                            names[2]
-                        ),
-                    ));
-                }
-                let kind = if call == "distance" {
-                    if vals[3] < 0.0 {
-                        return Err(err(
-                            lineno,
-                            1,
-                            format!(
-                                "distance(): radius {} mm must be >= 0 (a coincident-plane offset may be negative; a sphere radius may not)",
-                                vals[3]
-                            ),
-                        ));
-                    }
-                    crate::timeline::JointKind::Distance
-                } else {
-                    crate::timeline::JointKind::DistanceAxial
-                };
-                GeoNode::Joint {
-                    kind,
-                    a: ops[0],
-                    b: ops[1],
-                    comp: Some(ops[2]),
-                    d: vals[3],
-                }
+            // M11/M11c joint kinds: the operand-kind guards and node
+            // construction live in ONE pub function (joint_admission)
+            // that the M12c joint-creation UI also calls — shared
+            // grammar, verbatim refusal strings, no reimplementation.
+            "fixed" | "coincident_axis" | "coincident_plane" | "distance" | "distance_axial" => {
+                joint_admission(&call, &graph, &names, &ops, &vals)
+                    .map_err(|m| err(lineno, 1, m))?
             }
             _ => unreachable!("signature matched above"),
         };
@@ -1720,6 +1517,219 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
         graph,
         sketches,
     })
+}
+
+// ------------------------------------------------- M12c shared guards
+//
+// The joint-call grammar checks, lifted VERBATIM out of the file
+// parser: the parser's joint arms now delegate to these functions, and
+// the M12c assembly-window joint-creation UI queries the SAME ones —
+// the guards are the CLI's, not reimplemented, and the refusal strings
+// cannot drift (shown verbatim on grayed-out kinds).
+
+/// The joint-call arity signature (what the parser's `sig` phase
+/// computes for the five joint kinds). `Err` carries the parser's
+/// verbatim arity refusal line.
+fn joint_arg_sig(call: &str, argc: usize) -> Result<Vec<ArgKind>, String> {
+    match call {
+        "fixed" => {
+            if argc != 2 {
+                return Err(format!("fixed() takes 2 nodes, got {argc}"));
+            }
+            Ok(vec![ArgKind::Node; 2])
+        }
+        "coincident_axis" => {
+            if !(2..=3).contains(&argc) {
+                return Err(format!(
+                    "coincident_axis() takes (AXIS_A, AXIS_B) or (AXIS_A, AXIS_B, COMPONENT), got {argc}"
+                ));
+            }
+            Ok(vec![ArgKind::Node; argc])
+        }
+        // M11c: three more mate kinds on the same joint data seam.
+        "coincident_plane" => {
+            if !(2..=4).contains(&argc) {
+                return Err(format!(
+                    "coincident_plane() takes (PLA, PLB), (PLA, PLB, COMPONENT) or (PLA, PLB, COMPONENT, OFFSET_MM), got {argc}"
+                ));
+            }
+            let mut sig = vec![ArgKind::Node; argc.min(3)];
+            if argc == 4 {
+                sig.push(ArgKind::Num);
+            }
+            Ok(sig)
+        }
+        "distance" | "distance_axial" => {
+            // (only the 4-arg `distance` reaches this path — the
+            // 3-arg sketch constraint dispatched earlier)
+            if argc != 4 {
+                return Err(format!(
+                    "{call}() takes (ANCHOR_A, ANCHOR_B, COMPONENT, MM), got {argc}"
+                ));
+            }
+            Ok(vec![
+                ArgKind::Node,
+                ArgKind::Node,
+                ArgKind::Node,
+                ArgKind::Num,
+            ])
+        }
+        _ => unreachable!("joint_arg_sig called for non-joint call {call:?}"),
+    }
+}
+
+/// The CLI's joint ARITY guard, exposed for the M12c joint-creation UI
+/// (the offered-kinds filter runs the same arity check the parser
+/// does; the refusal line is the parser's, verbatim).
+pub fn joint_arity_guard(call: &str, argc: usize) -> Result<(), String> {
+    joint_arg_sig(call, argc).map(|_| ())
+}
+
+/// The CLI's joint OPERAND-KIND guards + joint-node construction,
+/// exposed for the M12c joint-creation UI (arity must already pass —
+/// the parser's order). `names`/`ops`/`vals` are the positional arrays
+/// the parser builds (node slots carry the resolved FeatureId, numeric
+/// slots F0/0.0/its value). `Err` carries the refusal string verbatim;
+/// `Ok(GeoNode::Joint)` is the node the parser would push.
+pub fn joint_admission(
+    call: &str,
+    graph: &Timeline,
+    names: &[String],
+    ops: &[FeatureId],
+    vals: &[f64],
+) -> Result<GeoNode, String> {
+    match call {
+        "fixed" => {
+            for (k, pid) in ops.iter().enumerate() {
+                match graph.feature(*pid).map(|f| f.op.is_solid_operand()) {
+                    Some(true) => {}
+                    _ => {
+                        return Err(format!(
+                            "fixed(): operand {} ({:?}) must be a solid or assembly feature",
+                            k + 1,
+                            names[k]
+                        ));
+                    }
+                }
+            }
+            Ok(GeoNode::Joint {
+                kind: crate::timeline::JointKind::Fixed,
+                a: ops[0],
+                b: ops[1],
+                comp: None,
+                d: 0.0,
+            })
+        }
+        "coincident_axis" => {
+            for (k, pid) in ops.iter().enumerate().take(2) {
+                if !matches!(
+                    graph.feature(*pid).map(|f| &f.op),
+                    Some(GeoNode::CAxis { .. })
+                ) {
+                    return Err(format!(
+                        "coincident_axis(): operand {} ({:?}) must name a caxis node",
+                        k + 1,
+                        names[k]
+                    ));
+                }
+            }
+            let comp = if ops.len() == 3 {
+                // M11b: the mover operand must be a placement node
+                if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
+                    return Err(format!(
+                        "coincident_axis(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
+                        names[2]
+                    ));
+                }
+                Some(ops[2])
+            } else {
+                None
+            };
+            Ok(GeoNode::Joint {
+                kind: crate::timeline::JointKind::CoincidentAxis,
+                a: ops[0],
+                b: ops[1],
+                comp,
+                d: 0.0,
+            })
+        }
+        // M11c: coincident_plane / distance / distance_axial.
+        // Operand kinds, same discipline as above: coincident_plane
+        // answers to cplane nodes (its semantics are flip-aware
+        // ORIENTED planes, see joint.rs), the two distance kinds to
+        // caxis anchors.
+        "coincident_plane" => {
+            for (k, pid) in ops.iter().enumerate().take(2) {
+                if !matches!(
+                    graph.feature(*pid).map(|f| &f.op),
+                    Some(GeoNode::CPlane { .. })
+                ) {
+                    return Err(format!(
+                        "coincident_plane(): operand {} ({:?}) must name a cplane node",
+                        k + 1,
+                        names[k]
+                    ));
+                }
+            }
+            let comp = if ops.len() >= 3 {
+                if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
+                    return Err(format!(
+                        "coincident_plane(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
+                        names[2]
+                    ));
+                }
+                Some(ops[2])
+            } else {
+                None
+            };
+            Ok(GeoNode::Joint {
+                kind: crate::timeline::JointKind::CoincidentPlane,
+                a: ops[0],
+                b: ops[1],
+                comp,
+                d: if ops.len() == 4 { vals[3] } else { 0.0 },
+            })
+        }
+        "distance" | "distance_axial" => {
+            for (k, pid) in ops.iter().enumerate().take(2) {
+                if !matches!(
+                    graph.feature(*pid).map(|f| &f.op),
+                    Some(GeoNode::CAxis { .. })
+                ) {
+                    return Err(format!(
+                        "{call}(): operand {} ({:?}) must name a caxis node (its first pinned point is the anchor)",
+                        k + 1,
+                        names[k]
+                    ));
+                }
+            }
+            if !graph.feature(ops[2]).is_some_and(|f| f.op.is_component()) {
+                return Err(format!(
+                    "{call}(): operand 3 ({:?}) must name a component, rotcomponent, or placed node (the part to move)",
+                    names[2]
+                ));
+            }
+            let kind = if call == "distance" {
+                if vals[3] < 0.0 {
+                    return Err(format!(
+                        "distance(): radius {} mm must be >= 0 (a coincident-plane offset may be negative; a sphere radius may not)",
+                        vals[3]
+                    ));
+                }
+                crate::timeline::JointKind::Distance
+            } else {
+                crate::timeline::JointKind::DistanceAxial
+            };
+            Ok(GeoNode::Joint {
+                kind,
+                a: ops[0],
+                b: ops[1],
+                comp: Some(ops[2]),
+                d: vals[3],
+            })
+        }
+        _ => unreachable!("joint_admission called for non-joint call {call:?}"),
+    }
 }
 
 /// M8: canonical re-emission for `physcad edit --out`. Values inlined
