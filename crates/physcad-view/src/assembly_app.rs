@@ -63,6 +63,17 @@
 //! the hand-authored joint file) and AUTO RE-SOLVES through the
 //! unchanged Solve verb (M12b seam). A UNSOLVED solve keeps the written
 //! joint (the engine never drops joint nodes); Cancel is a model no-op.
+//!
+//! M12d deepens the face in two places. BOM SUB-TABLE: a `BOM` toggle
+//! in the bottom strip opens a row section riding the EXISTING
+//! `physcad bom` aggregation (`physcad::assembly::bom` + the one
+//! `bom_row_line` format the bom verb prints — the GUI renders, never
+//! computes; gate: window BOM rows == bom verb lines byte-for-face).
+//! COLLAR ROWS: interference gains the engine's M12d face-pair
+//! attribution — each attributed pair (designed overlaps AND exact
+//! face contacts) renders as a CLASHES row using the CLI's own
+//! `face_pair_line` format, and the amber AND-collar's scene name
+//! carries the pair keys.
 
 use std::path::PathBuf;
 
@@ -209,6 +220,17 @@ pub struct JointOffer {
     pub refusal: Option<String>,
 }
 
+/// M12d: one CLASHES row — the engine's attribution rendered, never
+/// recomputed. `head` names the pair, `volume_word` the exact AND
+/// readout, `pair_lines` the CLI's own `face_pair_line` texts (empty
+/// for plain gaps — an unattributed pair earns no row).
+#[derive(Clone, Debug)]
+pub struct ClashRow {
+    pub head: String,
+    pub volume_word: String,
+    pub pair_lines: Vec<String>,
+}
+
 pub struct AssemblyApp {
     camera: OrbitCamera,
     pub model: Model,
@@ -245,6 +267,14 @@ pub struct AssemblyApp {
     pub joint_mover: Option<FeatureId>,
     pub joint_mm: f64,
     pub datum_rows: Vec<DatumRow>,
+    /// M12d: BOM sub-table — the toggle plus the engine's own rows
+    /// (`physcad::assembly::bom`, rendered through the one
+    /// `bom_row_line` format the bom verb prints).
+    pub bom_on: bool,
+    pub bom_rows: Vec<physcad::assembly::BomRow>,
+    /// M12d: CLASHES rows (engine face-pair attribution rendered),
+    /// populated by the Interference toggle, cleared when hidden.
+    pub clash_rows: Vec<ClashRow>,
 }
 
 /// Root assembly parts, id-sorted — the same component order the BOM
@@ -325,8 +355,12 @@ impl AssemblyApp {
             joint_mover: None,
             joint_mm: 0.0,
             datum_rows: Vec::new(),
+            bom_on: false,
+            bom_rows: Vec::new(),
+            clash_rows: Vec::new(),
         };
         app.rebuild_rows();
+        app.rebuild_bom();
         app.rebuild_scene()?;
         Ok(app)
     }
@@ -458,6 +492,39 @@ impl AssemblyApp {
         self.datum_rows = drows;
     }
 
+    /// M12d: the BOM rows come from the engine's own aggregation law
+    /// (`physcad::assembly::bom` over the one DAG evaluation) — the
+    /// window renders them with `bom_row_line`, the exact format the
+    /// `physcad bom` verb prints. Never a viewer-side count.
+    fn rebuild_bom(&mut self) {
+        self.bom_rows = physcad::assembly::bom(&self.model).unwrap_or_default();
+    }
+
+    /// The rendered BOM lines (byte-identical to the bom verb's body
+    /// rows — gated in m12d_window_gates).
+    pub fn bom_lines(&self) -> Vec<String> {
+        self.bom_rows
+            .iter()
+            .map(physcad::assembly::bom_row_line)
+            .collect()
+    }
+
+    pub fn toggle_bom(&mut self) {
+        self.bom_on = !self.bom_on;
+        if self.bom_on {
+            self.rebuild_bom();
+            self.set_status(
+                format!(
+                    "bom: {} body definition(s) (physcad bom law)",
+                    self.bom_rows.len()
+                ),
+                false,
+            );
+        } else {
+            self.set_status("bom table hidden", false);
+        }
+    }
+
     /// Evaluate the assembly through the same DAG path the CLI reports
     /// use (`csg::evaluate_dag_with`), one item per component plus the
     /// amber AND-collar clash markers when Interference is on.
@@ -513,6 +580,22 @@ impl AssemblyApp {
         if self.clash_on {
             let clashes =
                 physcad::assembly::interference(&self.model).map_err(|e| e.0.to_string())?;
+            // M12d CLASHES rows: every attributed pair (designed
+            // overlap AND exact face contact) earns a row with the
+            // engine's own face_pair_line texts; plain gaps earn none.
+            self.clash_rows = clashes
+                .iter()
+                .filter(|c| !c.face_pairs.is_empty())
+                .map(|c| ClashRow {
+                    head: format!("A{} {} x A{} {}", c.a.0, c.a_name, c.b.0, c.b_name),
+                    volume_word: format!("{:.6} mm^3", c.overlap_mm3),
+                    pair_lines: c
+                        .face_pairs
+                        .iter()
+                        .map(physcad::assembly::face_pair_line)
+                        .collect(),
+                })
+                .collect();
             for c in clashes.iter().filter(|c| c.overlap_mm3 > 0.0) {
                 let and = ev
                     .solids
@@ -554,8 +637,22 @@ impl AssemblyApp {
                 let marker = physcad::csg::solid_from_manifold(&and2);
                 items.push(SceneItem {
                     name: format!(
-                        "interference A{} x A{} ({:.3} mm^3)",
-                        c.a.0, c.b.0, c.overlap_mm3
+                        "interference A{} x A{} ({:.3} mm^3){}",
+                        c.a.0,
+                        c.b.0,
+                        c.overlap_mm3,
+                        if c.face_pairs.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " {}",
+                                c.face_pairs
+                                    .iter()
+                                    .map(|fp| format!("{} x {}", fp.a_key, fp.b_key))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        }
                     ),
                     mesh: marker.mesh,
                     translation: t0,
@@ -565,6 +662,8 @@ impl AssemblyApp {
                 });
                 comp_of.push(None);
             }
+        } else {
+            self.clash_rows.clear();
         }
         self.scene = items;
         self.comp_of = comp_of;
@@ -588,6 +687,7 @@ impl AssemblyApp {
             Ok(js) => {
                 self.last_js = Some(js.clone());
                 self.rebuild_rows();
+                self.rebuild_bom();
                 let mut counts: std::collections::BTreeMap<&str, usize> =
                     std::collections::BTreeMap::new();
                 for r in &self.joint_rows {
@@ -1185,6 +1285,52 @@ impl eframe::App for AssemblyApp {
                             }
                         }
                     });
+                // M12d: CLASHES rows — the engine's face-pair
+                // attribution rendered verbatim (pair names on the
+                // collar rows; contacts ride the same law at 0.0).
+                if self.clash_on && !self.clash_rows.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("CLASHES (kernel AND + face-pair attribution)")
+                            .strong()
+                            .color(egui::Color32::from_rgb(190, 190, 200)),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.available_height() * 0.22)
+                        .show(ui, |ui| {
+                            for r in &self.clash_rows {
+                                ui.label(
+                                    egui::RichText::new(format!("{} : {}", r.head, r.volume_word))
+                                        .monospace()
+                                        .small()
+                                        .color(egui::Color32::from_rgb(235, 195, 80)),
+                                );
+                                for pl in &r.pair_lines {
+                                    ui.label(egui::RichText::new(pl).monospace().small().weak());
+                                }
+                            }
+                        });
+                }
+                // M12d: the BOM sub-table — rendered lines are the
+                // bom verb's OWN rows (bom_row_line; one-path law).
+                if self.bom_on {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("BOM  Body | Qty | exact volumes | components")
+                            .strong()
+                            .color(egui::Color32::from_rgb(190, 190, 200)),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.available_height() * 0.30)
+                        .show(ui, |ui| {
+                            if self.bom_rows.is_empty() {
+                                ui.weak("no body definitions to count");
+                            }
+                            for line in self.bom_lines() {
+                                ui.label(egui::RichText::new(line).monospace().small());
+                            }
+                        });
+                }
                 // M12b: the pose editor follows the pick — a placement
                 // row opens six fields prefilled from the written pose;
                 // picking anything else (or clearing) closes it.
@@ -1390,6 +1536,9 @@ impl eframe::App for AssemblyApp {
                     }
                     if ui.button("Interference").clicked() {
                         self.toggle_interference();
+                    }
+                    if ui.button("BOM").clicked() {
+                        self.toggle_bom();
                     }
                     if ui.button("Save solved .pcm").clicked() {
                         match physcad::model::canonical_pcm(&self.model) {
