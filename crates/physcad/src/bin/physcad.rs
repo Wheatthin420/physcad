@@ -307,9 +307,62 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 continue;
             }
             csg::GeoNode::Move { .. } => "move",
-            csg::GeoNode::Mirror { .. } => "mirror",
-            csg::GeoNode::RectPattern { .. } => "rectpattern",
-            csg::GeoNode::CircPattern { .. } => "circpattern",
+            csg::GeoNode::Mirror { node, plane } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} mirror({} over {})",
+                    nn(*node),
+                    nn(*plane)
+                );
+                continue;
+            }
+            csg::GeoNode::RectPattern {
+                node,
+                nx,
+                ny,
+                ux,
+                uy,
+                uz,
+                vx,
+                vy,
+                vz,
+            } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} rectpattern({}, {nx} x {ny}, u=({ux}, {uy}, {uz}), v=({vx}, {vy}, {vz}))",
+                    nn(*node)
+                );
+                continue;
+            }
+            csg::GeoNode::CircPattern {
+                node,
+                axis,
+                count,
+                step_deg,
+            } => {
+                let nn = |id| {
+                    m.graph
+                        .feature(id)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| format!("{id}"))
+                };
+                println!(
+                    "  #{i:<2} {id} {name:<12} circpattern({}, {count} x {step_deg} deg about {})",
+                    nn(*node),
+                    nn(*axis)
+                );
+                continue;
+            }
             csg::GeoNode::Union { .. } => "union",
             csg::GeoNode::Cut { .. } => "cut",
             csg::GeoNode::Intersect { .. } => "intersect",

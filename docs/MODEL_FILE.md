@@ -98,6 +98,35 @@ a line or cline entity. Canonical re-emission round-trips all four forms
 (sketch-bearing files stay refused, M8 limit). Verified in tests/m10_gates.rs
 (gate A) and model.rs `construction_grammar_parses_validates_and_reemits`.
 
+### M10-B/C: mirror and pattern lattices
+
+    sym  = cplane(0, 0, 0, 1, 0, 0)
+    lugL = mirror(lugR, sym)          # reflect a whole feature subtree
+                                      # across a named cplane
+    grid = rectpattern(bore, 2, 2,    # NX x NY translated copies;
+                       9, 0, 0,       # instance (i,j) offset = i*u + j*v
+                       0, 0, 12)      # instance (0,0) IS the original
+    spin = caxis(-15, -10, 0, -15, 10, 0)
+    ring = circpattern(slot, spin, 6, 60)  # 6 copies, 60 deg apart,
+                                      # about a named caxis
+
+`mirror`/`rectpattern`/`circpattern` take any SOLID node as their first
+argument — construction geometry is refused at parse time ("cannot mirror
+construction geometry"), as are non-cplane/non-caxis plane/axis operands
+("must name a cplane node" / "must name a caxis node"). Counts must be
+whole numbers >= 1; the instance budget is 4096; offsets must be finite.
+
+Semantics: patterns duplicate the feature at the DAG level — each
+instance reuses the operand's cached manifold (exact transform) and its
+analytic face records, then unions. Overlapping instances union exactly
+(a 4x90 deg crossing-bar lattice is one cross, never four bars of
+volume); mirrored solids go through a det(-1) mesh reflection + winding
+swap that must pass a closed-manifold orientation check before the
+kernel eats it. Faces keep the declaring feature's name (a 4-bore
+lattice names `wall:cyl#0..#3` under the bore's key — see NAMING.md).
+`physcad build examples/m10-pattern.pcm` exercises all of it; the
+headless render gate is tests/m10_capture.rs.
+
 ## M4 sketch statements
 
 Same line-based grammar; sketch entities/constraints are statements of

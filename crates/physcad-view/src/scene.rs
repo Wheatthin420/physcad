@@ -22,6 +22,8 @@ pub const M5_MODEL_SRC: &str = include_str!("../../../examples/sketch-plate.pcm"
 pub const M5_MODEL_NAME: &str = "examples/sketch-plate.pcm";
 pub const M9_MODEL_SRC: &str = include_str!("../../../examples/m9-sketch.pcm");
 pub const M9_MODEL_NAME: &str = "examples/m9-sketch.pcm";
+pub const M10_MODEL_SRC: &str = include_str!("../../../examples/m10-pattern.pcm");
+pub const M10_MODEL_NAME: &str = "examples/m10-pattern.pcm";
 
 #[derive(Clone, Debug)]
 pub struct SceneItem {
@@ -380,6 +382,16 @@ pub const REVOLVE_DEMO_SRC: &str = "s = newsketch()\n\
 pub fn m5_revolve_solid() -> Result<csg::Solid, String> {
     let m = parse_model(REVOLVE_DEMO_SRC, "render-revolve.pcm").map_err(|e| e.to_string())?;
     csg::evaluate_with(&m.graph, &m.sketches).map_err(|e| e.to_string())
+}
+
+/// M10: the pattern/mirror demo file through the same kernel path the
+/// CLI runs. Returns the scene items (their `scale`/`translation` fields
+/// are the auto-fit transform the renderer applies, so probes can project
+/// MODEL-space points through it) and the evaluated solid.
+pub fn m10_capture_scene() -> Result<(Vec<SceneItem>, physcad::csg::Solid), String> {
+    let model = parse_model(M10_MODEL_SRC, M10_MODEL_NAME).map_err(|e| e.to_string())?;
+    let (items, solid) = model_scene(&model)?;
+    Ok((items, solid))
 }
 
 /// Rotate a model-space solid (sketch plane XY, thickness +z) into the

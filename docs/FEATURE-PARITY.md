@@ -7,13 +7,13 @@ source HTML `sha256 2b522ee496148bf93f421906ee808c7512ceca56d5d347791218702df849
 This ledger records only their **function names** — their prose, wording and UI layout
 are not copied into this repo. Feature behaviour is not protectable; their text and look are.
 
-## Score: 222 target functions — ours **DONE 9, PARTIAL 27, MISSING 186**
+## Score: 222 target functions — ours **DONE 9, PARTIAL 29, MISSING 184**
 
 33 rows are gated on a curved-surface (B-rep) kernel, flagged **K**.
 
 | Section | target | done | partial | missing |
 |---|---|---|---|---|
-| Modeling | 36 | 1 | 6 | 29 |
+| Modeling | 36 | 1 | 8 | 27 |
 | Sketch | 18 | 2 | 6 | 10 |
 | 3D Sketch (Labs) | 5 | 0 | 0 | 5 |
 | Assemblies and joints | 16 | 0 | 0 | 16 |
@@ -41,10 +41,12 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 - **The rows that make a machined part possible need no kernel at all:** sketch depth
   (14: parallel/perpendicular/equal/concentric/on-curve/symmetric constraints, shapes,
   trim/extend/offset/fillet) — SHIPPED at M9 — and timeline UX (suppress, reorder,
-  Push/Pull) — SHIPPED at M8. Remaining no-kernel rungs: assemblies and joints
-  (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings (11),
-  pattern + mirror + construction planes. That is ~55 rows of real capability that
-  sit in front of the hard 33; 26 of them are now closed.
+  Push/Pull) — SHIPPED at M8 — and pattern + mirror + construction planes — SHIPPED
+  at M10 (rect/circular lattices, plane mirror, model-level cplanes/axes; path
+  pattern stays open). Remaining no-kernel rungs: assemblies and joints
+  (16 rows, and our 2D LM solver generalizes to 3D constraints), drawings (11).
+  That is ~55 rows of real capability that
+  sit in front of the hard 33; 28 of them are now closed.
 
 ## Ladder read
 
@@ -86,12 +88,12 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Thread | MISSING | K | - |
 | Combine | DONE |  | csg.rs Union/Cut/Intersect gated to 1e-6 mm^3 vs analytic volumes (m3_gates) |
 | Split Body | MISSING | K | - |
-| Mirror | MISSING |  | - |
-| Pattern | MISSING |  | - |
+| Mirror | PARTIAL |  | M10: `mirror()` over a named `cplane` (point-normal, or the vertical plane through a sketch line/cline); implemented as a det(−1) mesh reflection + winding swap that must pass `closed_manifold_check()` before the kernel eats it — exact-double volumes gated (m10_gates mirror_touching_boxes_exact_double, mirror_over_sketch_cline_doubles_prism_exactly); mirrored faces keep the declaring feature's key as `#k` components (NAMING.md M10). Missing: mirror over a planar face/edge operand, GUI interactive mirror editing |
+| Pattern | PARTIAL |  | M10: `rectpattern()` (NX×NY translation lattice) + `circpattern()` (N copies rotated about a named `caxis`) duplicate the feature at the DAG level — each instance reuses the operand's cached manifold and reflects/rotates its analytic FaceRecords; overlap unions are exact, not summed (m10_gates: bore lattice vs exact polyhedron rel 1e-6, 4×90° crossing bars = one cross; 8×45° disc-slot centroid rotation dev 0.000e0; suppress/reorder survive M8 guards); demo examples/m10-pattern.pcm + docs/m10-pattern.png. Missing: path/curve-driven pattern, edge/face direction references, GUI pattern editor |
 | Scale Bodies | MISSING |  | - |
 | Primitives | PARTIAL |  | Box, Cylinder, Sphere, Torus in the grammar; no Cone, Pyramid, Prism, Polyhedron |
 | Decal | MISSING | K | - |
-| Construction planes and axes | PARTIAL |  | planes as GeoNode operands; no offset/angle/tangent/midplane construction grammar |
+| Construction planes and axes | PARTIAL |  | M10-A: `cplane()`/`caxis()` are timeline citizens — pinned ids, rename, suppress with live-consumer guard — but never solids: never root, rejected by name as boolean/move operands (m10_gates construction_never_root_and_rejected_as_boolean_operand, gate_mirror_plane_operand_validation, gate_circpattern_axis_operand_validation); forms are point-normal + two-point + (SKETCH, CLINE) lifted, resolved against the SOLVED sketch (m10_gates mirror_over_sketch_cline_*). MODEL_FILE.md M10-A. Missing: offset/angle/tangent/midplane derived construction grammar, GUI placement |
 | Intersect curve | MISSING | K | - |
 | Surfaces from curves | MISSING | K | - |
 | Patch | MISSING | K | - |
@@ -119,7 +121,7 @@ are not copied into this repo. Feature behaviour is not protectable; their text 
 | Slice | MISSING |  | - |
 | Dimensions | PARTIAL |  | Distance/Angle/Radius constraints ARE the driving dims; no driven (reference) dims, no formulas in a dimension |
 | Constraints | DONE |  | all 14 target names covered: ours 10 (Coincident, Distance, Angle, Horizontal, Vertical, Radius, Tangent x3, Fix) + M9 7 (parallel, perpendicular, equal, concentric, on-curve, symmetric, equal_spacing; bonus aligned_h/aligned_v point alignment) — own LM solver, dual-number exact Jacobians; m9_gates.rs closed-form gates (max\|res\| ≤ 3.9e-13, dof as designed). Fully-constrained-green UI is a later GUI rung |
-| Construction and centerlines | PARTIAL |  | M9: cline entities are excluded from region boundaries by construction and are legal revolve axes (m9_gates cline-revolve exact annulus); dashed viewer render shipped (m9_capture.rs amber scanline run-count probe, docs/m9-sketch.png); diameter dimensions pending |
+| Construction and centerlines | PARTIAL |  | M9: cline entities are excluded from region boundaries by construction and are legal revolve axes (m9_gates cline-revolve exact annulus); dashed viewer render shipped (m9_capture.rs amber scanline run-count probe, docs/m9-sketch.png); M10: clines also feed model-level cplane()/caxis() (vertical-plane lifted axis, resolved against the solved sketch); diameter dimensions pending |
 | Grid Snap | MISSING |  | - |
 | Sketch on any face | MISSING |  | - |
 | Clean Up Vectors | MISSING |  | - |

@@ -1,0 +1,34 @@
+# m10-pattern.pcm — PhysCAD M10 demo part (units: mm)
+# One plate carrying all three M10 lattices: a 2x2 rectangular bore
+# grid (rectpattern), a 6-hole circular-pattern ring (circpattern about
+# a named caxis), and mirrored end lugs (mirror over a named cplane).
+density = 7.85
+
+param plate_w = 60
+param plate_h = 12
+param plate_d = 40
+
+plate = box(plate_w, plate_h, plate_d)
+
+# --- rectangular pattern: 2 x 2 through-bore grid, right half ----------
+# The pattern duplicates the TOOL at the DAG level: 4 translated copies
+# of one cylinder feature, then one cut.
+bore = cylinder(2.5, plate_h + 4, 64)
+grid = rectpattern(bore, 2, 2, 9, 0, 0, 0, 0, 12)
+grid_at = move(grid, 12, 0, -6)     # holes at (x,z) = (12,-6) (21,-6) (12,6) (21,6)
+punched1 = cut(plate, grid_at)
+
+# --- circular pattern: 6 through-holes around a named axis, left half --
+slot = cylinder(3.0, plate_h + 4, 48)
+slot_at = move(slot, -6, 0, 0)      # first instance 9 mm from the axis
+spin = caxis(-15, -10, 0, -15, 10, 0)
+ring = circpattern(slot_at, spin, 6, 60)
+punched2 = cut(punched1, ring)
+
+# --- mirror: the right lug is doubled across a named symmetry plane ----
+lug = box(8, 6, 16)
+lug_r = move(lug, 34, 3, 0)         # x in [30,38], sits on the +x end
+sym = cplane(0, 0, 0, 1, 0, 0)      # plane x = 0
+lug_l = mirror(lug_r, sym)          # x in [-38,-30]
+braced = union(punched2, lug_r)
+part = union(braced, lug_l)

@@ -11,6 +11,7 @@
 | 7 | CAM draft (adaptive pocket → GRBL-dialect G-code + sim) | DONE | 2026-11-24 | crates/physcad/src/cam/{mod,gcode,plan,sim,feeds}.rs + Solid.table face-binding for CAM ops + examples/pocket-plate.pcm (non-convex C + island) + crates/physcad/tests/m7_gates.rs (3 gates: computed feeds; full pipeline = plan -> emit -> OUR grammar gate -> THIRD-PARTY `gcode` crate parse -> manifold sim vs CSG boolean, vol diff 0.39% < 3% bound, gouge 0.40% < 0.5% bound, coverage self-cert 0.048 mm < 0.1 mm; face-key binding survives param edit t12->t15: whole bound path shifts +1.5 mm exactly) + docs/CAM.md (dialect subset table, every claim cited to grbl wiki/source + Harvey Tool chart) + docs/m7-toolpath.png (rendered from the sim's PARSED segments, pixel probes assert). Evidence below |
 | 8 | Timeline UX: suppress / reorder / edit-suppressed + direct Push/Pull (+ GUI windows M8b/M8c) | DONE | 2026-12-05 | Feature.suppressed + set_suppressed/move_to/set_op/push_pull + `!` marker + canonical_pcm + CLI `physcad edit` + physcad-view timeline window (same engine verbs) + m8_gates + m8b_smoke. Evidence: M8/M8b/M8c sections below |
 | 9 | Sketch depth: 4 entity kinds + 7 constraints + trim/extend/offset/fillet-at-sketch | DONE | 2026-12-06 | A+B+C shipped: Entity::{Ellipse,Spline,Polygon,Construction} + grammar (ellipse/spline/polygon/rect/cline) + region/extrude/revolve integration; Constraint::{Parallel,Perpendicular,Equal*,Concentric,On*,Symmetric,EqualSpacing} with dual-number Jacobians; sketch::ops trim/extend/offset/fillet-at-sketch (graph edits, touched-constraint report) + `physcad sketch` CLI verb + sketch_pcm re-emission (points-first order, $-helpers renamed). m9_gates.rs 19 tests (exact-poly devs 0.0; constraint gates max|res| ≤ 3.9e-13; op gates: miter (8,2) shared point, corner-fillet tangent/center exact to 1e-9, emit round-trip solves, rect self-anchors hidden $-corners to dof 0 via new aligned_h/aligned_v). D: examples/m9-sketch.pcm (every entity kind + M9 constraint set, 56 eqs/56 params rank 56 dof 0, max|res| 4.2e-14) through the headless wgpu capture stage — m9_capture.rs pixel probes (teal 1579, green ellipse 434, violet spline 156, amber dashed clines 245 with 4-run scanline proving the gaps, red dots 280); docs/m9-sketch.png sha256 7d752156e3791b9b91fbb5204432a785c2407a7e81c8fbb1379ec375a10cfc9e. E: ledger recount 9/27/186=222 verified row-by-row; stale roadmap claims in 'What the numbers actually say' corrected to shipped-state. Evidence: M9 section below. |
+| 10 | Pattern (rect/circular) + mirror + model-level construction planes/axes — engine, naming, grammar, render | DONE | 2026-12-06 | A: `cplane()`/`caxis()` timeline citizens (pinned/renameable/suppressible, never root, refused as boolean/move operands, MODEL_FILE.md M10-A, viewer glyphs ◫/↕). B: `GeoNode::Mirror` over a named cplane (point-normal or vertical-through-sketch-cline, resolved vs the SOLVED sketch): det(−1) mesh reflection + winding swap gated by mandatory `closed_manifold_check()`, analytic `Surface::reflect` for all 5 record families, exact-double volumes. C: `rectpattern`/`circpattern` duplicate the DAG (cached manifold + analytic records per instance; overlap unions exact not summed; 8×45° centroid rotation rel dev 0.000e0; ≤4096-instance guard). D: NAMING.md M10 section + bit-determinism/suppress-reorder/FM-1-honesty gates. E: .pcm verbs with parse-time operand-kind checks + CLI readout + examples/m10-pattern.pcm + m10_capture.rs (10 named cylindrical faces vs 1 bore-plate baseline, genus 10, exact-polyhedron volume rel dev 1.33e-16, ring+grid scanline see-through islands, mirrored-lug past-edge window 225/225 solid) + docs/m10-pattern.png. m10_gates.rs 12 gates + 3 unit tests + 1 capture gate; 188 tests green (FMT/CLIPPY/TEST rc 0); ledger recount 9/29/184=222 verified row-by-row. No kernel/B-rep, no GUI interactive editing — pattern GUI editor, path pattern, face/edge mirror operands stay open. Commits 3b82e4c / 7d5eed0 / 745c3b1 / 791a30f / (E docs+capture). Evidence: M10 section below. |
 
 Key survey findings that changed the ladder:
 - slvs = GPL-3.0; M4 proceeds with own LM solver unless user approves GPL.
@@ -561,3 +562,44 @@ are engine+CLI only), diameter + driven dimensions, tangent/3-point
 shape variants, ellipse/spline analytic wall naming (FM-1), mid-sweep
 arc split (trim v1), ellipse/spline offset (chain+circle/arc only),
 3D sketch, and everything behind the 33 kernel rows.
+
+## M10 evidence (2026-12-05/06, patterns + mirror + construction; commits 3b82e4c / 7d5eed0 / 745c3b1 / 791a30f)
+
+Gates, this box, `main` after E: `cargo fmt --all --check` rc 0;
+`cargo clippy --workspace --all-targets -j 3 -- -D warnings` rc 0;
+`cargo test --workspace -j 3` rc 0 — 188 passed / 0 failed
+(authoritative log: ~/hotline-harness/m10-tests.txt). Baseline was 169;
+M10 adds 12 m10_gates integration gates, 3 lib unit tests (timeline
+construction rules, timeline pattern dependency/consumer rules, model
+grammar round-trip + parse-time operand-kind refusals), 1 headless
+capture gate. No new crates (Cargo.lock diff-clean 439dac1..HEAD).
+
+Engine facts proven by gates (not assumed):
+- touching-box mirror merges to one 20x10x10 box, genus 0; face list
+  exactly `F1:face:+x#0/#1` + single +-y/+-z faces (kernel merges,
+  `face:-x` consumed by the shared boundary) — FM-2 behaved.
+- 2x2 bore lattice volume vs exact polyhedron `28800 - 4*a96*12`:
+  rel dev < 1e-6; genus 4; wall centroids (±15, 0, ±13) exactly.
+- 8 slots x 45 deg about an off-origin caxis: every wall centroid
+  equals the cos/sin rotation of instance 0 (rel dev 0.000e0).
+- 4 bars x 90 deg overlap: union is one cross, never the summed volume.
+- pattern records are bit-identical across rebuilds (keys + centroid
+  f64::to_bits + num_tris); suppress/reorder survive M8 guards.
+- patterned ellipse/spline walls stay `F0:unmatched` — we never mint
+  fake analytic records (NAMING.md M10, gate_patterned_ellipse_walls_*).
+
+E render gate (m10_capture.rs, llvmpipe/Vulkan): examples/m10-pattern.pcm
+builds from text to genus-10 solid, exact-polyhedron volume rel dev
+1.33e-16; 10 named cylindrical wall components vs the bore-plate
+baseline's 1; canonical .pcm re-emit re-parses to identical volume bits
+and identical face-key list; pixels: blue plate 88108, see-through
+background islands per scanline = 2 (ring row) and 2 (grid row), mirrored
+lug projects 23 px past the plate +x edge with a 225/225-px solid window.
+Image committed at docs/m10-pattern.png (also vision-checked: 6-hole
+bolt circle, 2x2 grid, both lugs, no artifacts).
+
+What M10 does NOT claim: path/curve-driven patterns; mirror or pattern
+over faces/edges as operands; derived construction planes (offset,
+angle, tangent, midplane); GUI pattern/mirror editors (M10 brief: no
+GUI interactive editing); FM-2 component-index stability when pattern
+instances cross (documented, deferred to the editor milestone).

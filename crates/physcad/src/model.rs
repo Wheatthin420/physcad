@@ -50,6 +50,14 @@
 //!                                             # meaning of that centerline)
 //!   NAME = caxis(X1, Y1, Z1, X2, Y2, Z2)      # axis through two model points
 //!   NAME = caxis(SKETCH, CLINE)               # sketch line/cline lifted to 3D
+//!
+//!   # --- M10-B/C: mirror + pattern lattices ---
+//!   NAME = mirror(NODE, PLANE)                # PLANE must name a cplane
+//!   NAME = rectpattern(NODE, NX, NY, UX,UY,UZ, VX,VY,VZ)
+//!                                             # NX*NY translated copies,
+//!                                             # instance (i,j) at i*u + j*v
+//!   NAME = circpattern(NODE, AXIS, N, DEG)    # N copies rotated about a
+//!                                             # named caxis, DEG apart
 //! ```
 //!
 //! The root of the solid is the LAST solid node defined (M10-A: trailing
@@ -885,6 +893,32 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                     ));
                 }
             },
+            // M10-B/C: mirror + pattern lattices.
+            "mirror" => vec![ArgKind::Node; 2],
+            "rectpattern" => {
+                if args.len() != 9 {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "rectpattern() takes NODE, NX, NY, UX,UY,UZ, VX,VY,VZ (9 args), got {}",
+                            args.len()
+                        ),
+                    ));
+                }
+                vec![
+                    ArgKind::Node,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                    ArgKind::Num,
+                ]
+            }
+            "circpattern" => vec![ArgKind::Node, ArgKind::Node, ArgKind::Num, ArgKind::Num],
             "extrude" => match args.len() {
                 2 => vec![ArgKind::Sketch, ArgKind::Num],
                 3 => vec![ArgKind::Sketch, ArgKind::Num, ArgKind::Num],
@@ -1173,6 +1207,103 @@ pub fn parse_model(src: &str, file: &str) -> Result<Model, ModelError> {
                 a: ops[0],
                 b: ops[1],
             },
+            // M10-B/C: operand kinds are checked at PARSE time here;
+            // resolve_plane/resolve_axis keep the same messages for
+            // programmatically built timelines (eval time).
+            "mirror" => {
+                let is_plane = matches!(
+                    graph.feature(ops[1]).map(|f| &f.op),
+                    Some(GeoNode::CPlane { .. })
+                );
+                if !is_plane {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "mirror(): plane argument {:?} must name a cplane node",
+                            names[1]
+                        ),
+                    ));
+                }
+                if graph
+                    .feature(ops[0])
+                    .is_some_and(|f| f.op.is_construction())
+                {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "mirror(): cannot mirror construction geometry ({:?})",
+                            names[0]
+                        ),
+                    ));
+                }
+                GeoNode::Mirror {
+                    node: ops[0],
+                    plane: ops[1],
+                }
+            }
+            "rectpattern" => {
+                if graph
+                    .feature(ops[0])
+                    .is_some_and(|f| f.op.is_construction())
+                {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "rectpattern(): cannot pattern construction geometry ({:?})",
+                            names[0]
+                        ),
+                    ));
+                }
+                GeoNode::RectPattern {
+                    node: ops[0],
+                    nx: int_arg(1, 1, vals[1])?,
+                    ny: int_arg(2, 1, vals[2])?,
+                    ux: vals[3],
+                    uy: vals[4],
+                    uz: vals[5],
+                    vx: vals[6],
+                    vy: vals[7],
+                    vz: vals[8],
+                }
+            }
+            "circpattern" => {
+                let is_axis = matches!(
+                    graph.feature(ops[1]).map(|f| &f.op),
+                    Some(GeoNode::CAxis { .. })
+                );
+                if !is_axis {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "circpattern(): axis argument {:?} must name a caxis node",
+                            names[1]
+                        ),
+                    ));
+                }
+                if graph
+                    .feature(ops[0])
+                    .is_some_and(|f| f.op.is_construction())
+                {
+                    return Err(err(
+                        lineno,
+                        1,
+                        format!(
+                            "circpattern(): cannot pattern construction geometry ({:?})",
+                            names[0]
+                        ),
+                    ));
+                }
+                GeoNode::CircPattern {
+                    node: ops[0],
+                    axis: ops[1],
+                    count: int_arg(2, 1, vals[2])?,
+                    step_deg: vals[3],
+                }
+            }
             _ => unreachable!("signature matched above"),
         };
         let new_id = match pin {
@@ -1766,5 +1897,65 @@ part  = cut(plate, bore)
         assert_eq!(m2.graph.find("sym"), Some(FeatureId(2)));
         assert_eq!(m2.graph.find("spin"), Some(FeatureId(3)));
         assert_eq!(m2.graph.features, m.graph.features);
+    }
+
+    #[test]
+    fn pattern_and_mirror_grammar_round_trips_and_rejects_bad_operands() {
+        let src = "plate = box(20, 10, 10)\n\
+                   b = box(4, 4, 4)\n\
+                   g = rectpattern(b, 2, 1, 8, 0, 0, 0, 1, 0)\n\
+                   ga = move(g, -4, 0, 3)\n\
+                   c1 = cut(plate, ga)\n\
+                   sym = cplane(0, 0, 0, 1, 0, 0)\n\
+                   m1 = mirror(c1, sym)\n\
+                   spin = caxis(0, -5, 0, 0, 5, 0)\n\
+                   c2 = circpattern(m1, spin, 3, 120)";
+        let m = parse_model(src, "p.pcm").unwrap();
+        assert!(matches!(
+            m.graph.features[2].op,
+            GeoNode::RectPattern { nx: 2, ny: 1, .. }
+        ));
+        assert!(matches!(m.graph.features[6].op, GeoNode::Mirror { .. }));
+        assert!(matches!(
+            m.graph.features[8].op,
+            GeoNode::CircPattern { count: 3, .. }
+        ));
+        let s = csg::evaluate_with(&m.graph, &m.sketches).unwrap();
+        assert!(s.volume_mm3 > 0.0);
+
+        // canonical re-emit re-parses to the identical feature table
+        let pcm = super::canonical_pcm(&m).unwrap();
+        let m2 = parse_model(&pcm, "p-reemit.pcm").unwrap();
+        assert_eq!(m2.graph.features, m.graph.features);
+
+        // operand-kind errors are parse-time, with named verbs
+        let bad_plane = "p2 = box(1,1,1)\nm = mirror(p2, p2)";
+        assert!(
+            parse_model(bad_plane, "e.pcm")
+                .unwrap_err()
+                .msg
+                .contains("must name a cplane node")
+        );
+        let bad_axis = "p2 = box(1,1,1)\nc = circpattern(p2, p2, 4, 90)";
+        assert!(
+            parse_model(bad_axis, "e.pcm")
+                .unwrap_err()
+                .msg
+                .contains("must name a caxis node")
+        );
+        let mirror_cplane = "p2 = box(1,1,1)\nsym = cplane(0,0,0,1,0,0)\nm = mirror(sym, sym)";
+        assert!(
+            parse_model(mirror_cplane, "e.pcm")
+                .unwrap_err()
+                .msg
+                .contains("cannot mirror construction geometry")
+        );
+        let arity = "p2 = box(1,1,1)\ng = rectpattern(p2, 2, 0, 1, 0, 0, 0, 0, 1, 9, 9)";
+        assert!(
+            parse_model(arity, "e.pcm")
+                .unwrap_err()
+                .msg
+                .contains("rectpattern() takes")
+        );
     }
 }
