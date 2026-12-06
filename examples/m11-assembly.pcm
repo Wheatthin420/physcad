@@ -1,0 +1,12 @@
+# M11 assembly demo: three components, two shared body definitions.
+# lb1 bites 6 mm into the plate (designed interference: AND = 2400 mm^3
+# exactly); lb2 sits flush on the plate face (face contact: AND = 0.0
+# exactly — the pinned law). `fixed` records lb1's placement intent as
+# joint DATA (the solver step is M11b; we never half-solve).
+plate_body@1 = box(60, 12, 40)
+lug_body@2   = box(20, 20, 20)
+pa@3  = component(plate_body, 0, 0, 0)
+lb1@4 = component(lug_body, 15, 10, 0)
+lb2@5 = component(lug_body, 15, -16, 0)
+asm@6 = assembly(pa, lb1, lb2)
+jfix@7 = fixed(lb1, pa)

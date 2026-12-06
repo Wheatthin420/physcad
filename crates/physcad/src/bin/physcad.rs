@@ -21,7 +21,16 @@ fn usage() -> ! {
          \x20               [--extend NAME:TARGET:start|end] [--offset L1+L2+..:DIST]\n\
          \x20               [--fillet LA:LB:R] [--out EDITED.pcm]\n\
          \x20 M9: sketch edit ops (solved first, ops applied in flag order;\n\
-         \x20 --out writes the edited sketch as inline .pcm statements)"
+         \x20 --out writes the edited sketch as inline .pcm statements)\n\
+         \n\
+         physcad bom MODEL.pcm\n\
+         \x20 M11: deterministic bill of materials of an assembly file\n\
+         \x20 (rows by shared body definition, quantities, exact volumes;\n\
+         \x20 component keys A<id>, body keys B<id> — docs/NAMING.md)\n\
+         \n\
+         physcad interference MODEL.pcm\n\
+         \x20 M11: pairwise component interference via kernel AND; designed\n\
+         \x20 overlaps report their exact overlap volume, face contact 0.0"
     );
     std::process::exit(2);
 }
@@ -267,6 +276,22 @@ fn run(args: Vec<String>) -> Result<(), String> {
     }
     if verb == "sketch" {
         return sketch_main(it.collect());
+    }
+    // M11: the assembly report verbs — one file argument, deterministic text.
+    if verb == "bom" || verb == "interference" {
+        let Some(file) = it.next() else { usage() };
+        if it.next().is_some() {
+            return Err(format!("{verb} takes only MODEL.pcm"));
+        }
+        let src = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {file}: {e}"))?;
+        let m = model::parse_model(&src, &file).map_err(|e| e.to_string())?;
+        let text = if verb == "bom" {
+            physcad::assembly::bom_text(&m, &file)?
+        } else {
+            physcad::assembly::interference_text(&m, &file)?
+        };
+        print!("{text}");
+        return Ok(());
     }
     if verb != "build" {
         usage();

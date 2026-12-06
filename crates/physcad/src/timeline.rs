@@ -1014,7 +1014,9 @@ mod tests {
         assert!(e.contains("j1"), "{e}");
         assert!(t.push_pull(&format!("F{}:face:+x", j.0), 1.0).is_err());
         // and the component's faces answer to the BODY, not the placement
-        let e = t.push_pull(&format!("F{}:face:+x", comp.0), 1.0).unwrap_err();
+        let e = t
+            .push_pull(&format!("F{}:face:+x", comp.0), 1.0)
+            .unwrap_err();
         assert!(e.contains("placed component"), "{e}");
         assert!(
             e.contains(&format!("F{}", body.0)),
